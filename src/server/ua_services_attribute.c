@@ -1737,6 +1737,23 @@ writeDataTypeAttribute(UA_Server *server, UA_Session *session,
        UA_Node_hasSubTypeOrInstances(&node->head))
         return UA_STATUSCODE_BADINTERNALERROR;
 
+    /* The new DataType must be an existing DataType node. Without this check
+     * compatibleDataTypes() accepts any non-null NodeId when the variable is
+     * constrained by BaseDataType. */
+    if(!UA_NodeId_isNull(dataType)) {
+        const UA_Node *dtNode =
+            UA_NODESTORE_GET_SELECTIVE(server, dataType,
+                                       UA_NODEATTRIBUTESMASK_NODECLASS,
+                                       UA_REFERENCETYPESET_NONE,
+                                       UA_BROWSEDIRECTION_INVALID);
+        if(!dtNode)
+            return UA_STATUSCODE_BADTYPEMISMATCH;
+        UA_NodeClass dtClass = dtNode->head.nodeClass;
+        UA_NODESTORE_RELEASE(server, dtNode);
+        if(dtClass != UA_NODECLASS_DATATYPE)
+            return UA_STATUSCODE_BADTYPEMISMATCH;
+    }
+
     /* Does the new type match the constraints of the variabletype? */
     if(!compatibleDataTypes(server, dataType, &type->dataType))
         return UA_STATUSCODE_BADTYPEMISMATCH;
