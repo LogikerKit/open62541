@@ -2790,13 +2790,41 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.13): The SourceNode of a HasTypeDefinition reference shall be
+     * an Object or a Variable. The TargetNode shall be an ObjectType for an
+     * Object SourceNode and a VariableType for a Variable SourceNode. AddNodes
+     * validates the type definition it creates; references added later via
+     * AddReferences must be validated as well. With isForward == false the
+     * forward reference runs from the target to the source, so the roles are
+     * swapped. Remote targets have no local NodeClass and are not checked. */
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_HASTYPEDEFINITION && targetNode) {
+        const UA_NodeHead *defSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *defTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_Boolean valid =
+            (defSource->nodeClass == UA_NODECLASS_OBJECT &&
+             defTarget->nodeClass == UA_NODECLASS_OBJECTTYPE) ||
+            (defSource->nodeClass == UA_NODECLASS_VARIABLE &&
+             defTarget->nodeClass == UA_NODECLASS_VARIABLETYPE);
+        if(!valid) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasTypeDefinition "
+                                "requires an Object/ObjectType or "
+                                "Variable/VariableType pair");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where
