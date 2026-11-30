@@ -1838,6 +1838,134 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidGeneratesEvent) {
+    /* Part 3 (7.15): The SourceNode of a GeneratesEvent reference shall be an
+     * ObjectType, a VariableType or a Method InstanceDeclaration. The TargetNode
+     * shall be an ObjectType representing EventTypes (BaseEventType or one of
+     * its subtypes). AddReferences previously accepted arbitrary NodeClass
+     * pairs with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId baseObjectType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+    UA_NodeId baseEventType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEEVENTTYPE);
+    UA_NodeId folderType = UA_NODEID_NUMERIC(0, UA_NS0ID_FOLDERTYPE);
+    UA_NodeId int32 = UA_NODEID_NUMERIC(0, UA_NS0ID_INT32);
+
+    /* Fresh ObjectTypes as valid sources / inverse control. */
+    UA_ObjectTypeAttributes otAttr = UA_ObjectTypeAttributes_default;
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "genType");
+    UA_NodeId genType;
+    UA_NodeId_init(&genType);
+    UA_StatusCode st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 86001), baseObjectType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "genType"), otAttr, NULL, &genType);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "genType2");
+    UA_NodeId genType2;
+    UA_NodeId_init(&genType2);
+    st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 86002), baseObjectType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "genType2"), otAttr, NULL, &genType2);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* A Method InstanceDeclaration below genType. */
+    UA_MethodAttributes mAttr = UA_MethodAttributes_default;
+    mAttr.displayName = UA_LOCALIZEDTEXT("en-US", "genMethod");
+    mAttr.executable = true;
+    mAttr.userExecutable = true;
+    UA_NodeId methodId;
+    UA_NodeId_init(&methodId);
+    st = UA_Server_addMethodNode(
+        server, UA_NODEID_NUMERIC(1, 86003), genType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+        UA_QUALIFIEDNAME(1, "genMethod"), mAttr, NULL, 0, NULL, 0, NULL,
+        NULL, &methodId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId objId = addObjInstance(objectsNodeId, "genObj");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "genVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "genVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId generatesEvent = UA_NODEID_NUMERIC(0, UA_NS0ID_GENERATESEVENT);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+    target.nodeId = baseEventType;
+
+    /* Object instance source. */
+    st = UA_Server_addReference(server, objId, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Variable instance source. */
+    st = UA_Server_addReference(server, varId, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* DataType source. */
+    st = UA_Server_addReference(server, int32, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is an ObjectType but not an EventType. */
+    target.nodeId = folderType;
+    st = UA_Server_addReference(server, genType, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is not an ObjectType. */
+    target.nodeId = objId;
+    st = UA_Server_addReference(server, genType, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction whose forward source is an Object instance. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = objId;
+    st = UA_Server_addReference(server, baseEventType, generatesEvent,
+                                invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Controls: ObjectType, VariableType and Method sources to BaseEventType. */
+    target.nodeId = baseEventType;
+    st = UA_Server_addReference(server, genType, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(
+        server, UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(server, methodId, generatesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward genType2 -> BaseEventType. */
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = genType2;
+    st = UA_Server_addReference(server, baseEventType, generatesEvent,
+                                invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&genType);
+    UA_NodeId_clear(&genType2);
+    UA_NodeId_clear(&methodId);
+    UA_NodeId_clear(&objId);
+    UA_NodeId_clear(&varId);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3203,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidGeneratesEvent);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);
