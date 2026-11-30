@@ -2790,13 +2790,49 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.19): The SourceNode of a HasInterface reference shall be an
+     * Object or an ObjectType. The TargetNode shall be an ObjectType that is a
+     * subtype of BaseInterfaceType. AddNodes and the interface instantiation
+     * code create conforming references; references added later via
+     * AddReferences must be validated as well. The rule that an Interface shall
+     * not itself be a SourceNode is not enforced here. With isForward == false
+     * the forward reference runs from the target to the source, so the roles are
+     * swapped. Remote targets have no local NodeClass and are not checked. */
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_HASINTERFACE && targetNode) {
+        const UA_NodeHead *ifSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *ifTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_Boolean sourceOk =
+            (ifSource->nodeClass == UA_NODECLASS_OBJECT ||
+             ifSource->nodeClass == UA_NODECLASS_OBJECTTYPE);
+        UA_Boolean targetOk = false;
+        if(ifTarget->nodeClass == UA_NODECLASS_OBJECTTYPE) {
+            const UA_NodeId baseInterfaceType =
+                UA_NODEID_NUMERIC(0, UA_NS0ID_BASEINTERFACETYPE);
+            UA_ReferenceTypeSet subtypeRefs =
+                UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
+            targetOk = isNodeInTree(server, &ifTarget->nodeId, &baseInterfaceType,
+                                    &subtypeRefs);
+        }
+        if(!sourceOk || !targetOk) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasInterface requires an "
+                                "Object/ObjectType source and a BaseInterfaceType "
+                                "ObjectType target");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where
