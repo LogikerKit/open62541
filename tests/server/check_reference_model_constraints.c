@@ -172,7 +172,69 @@ START_TEST(ModellingRuleAndInterface) {
                       UA_STATUSCODE_BADREFERENCENOTALLOWED);
 } END_TEST
 
+START_TEST(AddInEndpoints) {
+    UA_NodeId hostType = addObjectType(60001, UA_NS0ID(BASEOBJECTTYPE), false);
+    UA_NodeId addInType = addObjectType(60002, UA_NS0ID(BASEOBJECTTYPE), false);
+    UA_QualifiedName defaultName = UA_QUALIFIEDNAME(1, "Object");
+    UA_VariableAttributes name = UA_VariableAttributes_default;
+    name.dataType = UA_TYPES[UA_TYPES_QUALIFIEDNAME].typeId;
+    name.valueRank = UA_VALUERANK_SCALAR;
+    UA_Variant_setScalar(&name.value, &defaultName, &UA_TYPES[UA_TYPES_QUALIFIEDNAME]);
+    ck_assert_uint_eq(UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, addInType, UA_NS0ID(HASPROPERTY),
+        UA_QUALIFIEDNAME(0, "DefaultInstanceBrowseName"), UA_NS0ID(PROPERTYTYPE),
+        name, NULL, NULL), UA_STATUSCODE_GOOD);
+
+    UA_NodeId folder = UA_NS0ID(OBJECTSFOLDER);
+    UA_NodeId organizes = UA_NS0ID(ORGANIZES);
+    UA_NodeId host = addObject(60003, folder, organizes, hostType);
+    UA_NodeId addIn = addObject(60004, folder, organizes, addInType);
+    UA_NodeId declaration = addObject(60005, folder, organizes, addInType);
+    UA_NodeId hasAddIn = UA_NS0ID(HASADDIN);
+    ck_assert_uint_eq(linkNodes(host, hasAddIn, addIn, true), UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(linkNodes(declaration, hasAddIn, hostType, false),
+                      UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(linkNodes(UA_NS0ID(INT32), hasAddIn, addIn, true),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+    ck_assert_uint_eq(linkNodes(addInType, hasAddIn, host, false),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+} END_TEST
+
 #ifdef UA_ENABLE_SUBSCRIPTIONS_EVENTS
+static UA_NodeId
+addNotifier(UA_UInt32 id) {
+    UA_NodeId node = UA_NODEID_NUMERIC(1, id);
+    UA_ObjectAttributes attr = UA_ObjectAttributes_default;
+    attr.eventNotifier = UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT;
+    ck_assert_uint_eq(UA_Server_addObjectNode(
+        server, node, UA_NS0ID(OBJECTSFOLDER), UA_NS0ID(ORGANIZES),
+        UA_QUALIFIEDNAME(1, "Notifier"), UA_NS0ID(BASEOBJECTTYPE), attr, NULL, NULL),
+        UA_STATUSCODE_GOOD);
+    return node;
+}
+
+START_TEST(NotifierTargets) {
+    UA_NodeId source = addNotifier(60001);
+    UA_NodeId forwardTarget = addNotifier(60002);
+    UA_NodeId inverseTarget = addNotifier(60003);
+    UA_NodeId ordinary = addObject(60004, UA_NS0ID(OBJECTSFOLDER),
+                                   UA_NS0ID(ORGANIZES), UA_NS0ID(BASEOBJECTTYPE));
+    UA_NodeId hasNotifier = UA_NS0ID(HASNOTIFIER);
+    ck_assert_uint_eq(linkNodes(source, hasNotifier, forwardTarget, true),
+                      UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(linkNodes(inverseTarget, hasNotifier, source, false),
+                      UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(linkNodes(source, hasNotifier, UA_NS0ID(BASEOBJECTTYPE), true),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+    ck_assert_uint_eq(linkNodes(ordinary, hasNotifier, source, false),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* The native API retains its existing behavior for model loading. */
+    ck_assert_uint_eq(UA_Server_addReference(server, source, hasNotifier,
+                                            expanded(ordinary), true),
+                      UA_STATUSCODE_GOOD);
+} END_TEST
+
 static UA_NodeId
 addMethod(UA_UInt32 id, UA_NodeId parent) {
     UA_NodeId node = UA_NODEID_NUMERIC(1, id);
@@ -213,7 +275,9 @@ int main(void) {
     tcase_add_test(tc, PreserveLegacyNamespaceZeroEncoding);
 #endif
     tcase_add_test(tc, ModellingRuleAndInterface);
+    tcase_add_test(tc, AddInEndpoints);
 #ifdef UA_ENABLE_SUBSCRIPTIONS_EVENTS
+    tcase_add_test(tc, NotifierTargets);
     tcase_add_test(tc, EventMethodDeclarations);
 #endif
     suite_add_tcase(suite, tc);

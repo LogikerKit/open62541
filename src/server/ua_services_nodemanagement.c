@@ -2775,13 +2775,20 @@ validInterfaceEndpoints(UA_Server *server, const UA_NodeHead *source,
 /* Validate the endpoints in the forward semantic direction. For an
  * inaccessible endpoint, only the class declared by the caller is known. */
 static UA_Boolean
-referenceEndpointsAllowed(UA_Server *server, UA_Byte ri, UA_Boolean alwaysGeneratesEvent,
+referenceEndpointsAllowed(UA_Server *server, UA_Byte ri, UA_UInt32 ns0Id,
                           const UA_NodeHead *source, const UA_NodeHead *target,
                           UA_NodeClass remoteClass) {
     UA_NodeClass from = source ? source->nodeClass : remoteClass;
     UA_NodeClass to = target ? target->nodeClass : remoteClass;
+    UA_Boolean alwaysGeneratesEvent = (ns0Id == UA_NS0ID_ALWAYSGENERATESEVENT);
     if(alwaysGeneratesEvent || ri == UA_REFERENCETYPEINDEX_GENERATESEVENT)
         return validEventEndpoints(server, source, target, from, to, alwaysGeneratesEvent);
+
+    /* HasAddIn has no fixed ReferenceType index (Part 3, 7.20). */
+    if(ns0Id == UA_NS0ID_HASADDIN)
+        return (matchesNodeClass(from, UA_NODECLASS_OBJECT) ||
+                from == UA_NODECLASS_OBJECTTYPE) &&
+               matchesNodeClass(to, UA_NODECLASS_OBJECT);
 
     switch(ri) {
     case UA_REFERENCETYPEINDEX_HASSUBTYPE:
@@ -2812,6 +2819,13 @@ referenceEndpointsAllowed(UA_Server *server, UA_Byte ri, UA_Boolean alwaysGenera
     }
     case UA_REFERENCETYPEINDEX_HASINTERFACE:
         return validInterfaceEndpoints(server, source, target, from, to);
+    case UA_REFERENCETYPEINDEX_HASNOTIFIER:
+        /* The forward target must support subscribing to events (Part 3, 7.18). */
+        if(!target)
+            return matchesNodeClass(to, UA_NODECLASS_OBJECT);
+        return to == UA_NODECLASS_OBJECT &&
+               (((const UA_ObjectNode*)target)->eventNotifier &
+                UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT) != 0;
     default:
         return true;
     }
@@ -2890,16 +2904,17 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session,
     UA_Byte refTypeIndex = refType->referenceTypeNode.referenceTypeIndex;
     UA_NODESTORE_RELEASE(server, refType);
 
-    UA_Boolean alwaysGeneratesEvent = false;
+    UA_UInt32 ns0Id = 0;
     UA_UInt32 endpointAttributes = UA_NODEATTRIBUTESMASK_BROWSENAME |
         UA_NODEATTRIBUTESMASK_NODECLASS;
     UA_ReferenceTypeSet endpointRefs = UA_REFERENCETYPESET_NONE;
     UA_BrowseDirection endpointDirection = UA_BROWSEDIRECTION_INVALID;
     if(validateModel) {
-        /* AlwaysGeneratesEvent has no fixed ReferenceType index. */
-        const UA_NodeId alwaysEventId = UA_NS0ID(ALWAYSGENERATESEVENT);
-        alwaysGeneratesEvent = UA_NodeId_equal(&item->referenceTypeId, &alwaysEventId);
-        if(alwaysGeneratesEvent || refTypeIndex == UA_REFERENCETYPEINDEX_GENERATESEVENT)
+        if(item->referenceTypeId.namespaceIndex == 0 &&
+           item->referenceTypeId.identifierType == UA_NODEIDTYPE_NUMERIC)
+            ns0Id = item->referenceTypeId.identifier.numeric;
+        if(ns0Id == UA_NS0ID_ALWAYSGENERATESEVENT ||
+           refTypeIndex == UA_REFERENCETYPEINDEX_GENERATESEVENT)
             endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID;
         if(refTypeIndex == UA_REFERENCETYPEINDEX_HASENCODING) {
             endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID | UA_NODEATTRIBUTESMASK_ISABSTRACT;
@@ -2918,6 +2933,8 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session,
         } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASSUBTYPE) {
             endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
             endpointDirection = UA_BROWSEDIRECTION_INVERSE;
+        } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASNOTIFIER) {
+            endpointAttributes |= UA_NODEATTRIBUTESMASK_EVENTNOTIFIER;
         }
     }
 
@@ -2987,7 +3004,7 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session,
         const UA_NodeHead *other = targetNode ? &targetNode->head : NULL;
         const UA_NodeHead *from = item->isForward ? &sourceNode->head : other;
         const UA_NodeHead *to = item->isForward ? other : &sourceNode->head;
-        if(!referenceEndpointsAllowed(server, refTypeIndex, alwaysGeneratesEvent,
+        if(!referenceEndpointsAllowed(server, refTypeIndex, ns0Id,
                                       from, to, item->targetNodeClass)) {
             *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
             goto cleanup;
