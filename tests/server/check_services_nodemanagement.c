@@ -1838,6 +1838,100 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidHasSubtype) {
+    /* Part 3 (7.10): The SourceNode of a HasSubtype reference shall be an
+     * ObjectType, VariableType, DataType or ReferenceType and the TargetNode
+     * shall be of the same NodeClass. AddNodes enforces this for the parent
+     * reference; AddReferences previously accepted HasSubtype between
+     * arbitrary NodeClasses with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId object1 = addObjInstance(objectsNodeId, "hsObj1");
+    UA_NodeId object2 = addObjInstance(objectsNodeId, "hsObj2");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "hsVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    UA_StatusCode st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "hsVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId hasSubtype = UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE);
+    UA_ExpandedNodeId targetExpId;
+    UA_ExpandedNodeId_init(&targetExpId);
+
+    /* Non-type source or target: Object -> Object. */
+    targetExpId.nodeId = object2;
+    st = UA_Server_addReference(server, object1, hasSubtype, targetExpId, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Non-type source: Variable -> Object. */
+    targetExpId.nodeId = object2;
+    st = UA_Server_addReference(server, varId, hasSubtype, targetExpId, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Non-type target: Object -> Variable. */
+    targetExpId.nodeId = varId;
+    st = UA_Server_addReference(server, object1, hasSubtype, targetExpId, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Mismatched type NodeClasses: ObjectType -> VariableType. */
+    targetExpId.nodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE);
+    st = UA_Server_addReference(
+        server, UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE),
+        hasSubtype, targetExpId, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction: the forward reference then runs Variable -> Object,
+     * which must be rejected as well. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = varId;
+    st = UA_Server_addReference(server, object1, hasSubtype, invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Control: a new, matching ObjectType -> ObjectType HasSubtype is
+     * accepted. Both directions are new, so the call returns Good. */
+    UA_ObjectTypeAttributes otAttr = UA_ObjectTypeAttributes_default;
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "hsTypeA");
+    UA_NodeId typeA;
+    UA_NodeId_init(&typeA);
+    st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 81101),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "hsTypeA"), otAttr, NULL, &typeA);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "hsTypeB");
+    UA_NodeId typeB;
+    UA_NodeId_init(&typeB);
+    st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 81102),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "hsTypeB"), otAttr, NULL, &typeB);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_ExpandedNodeId ctrlTarget;
+    UA_ExpandedNodeId_init(&ctrlTarget);
+    ctrlTarget.nodeId = typeB;
+    st = UA_Server_addReference(server, typeA, hasSubtype, ctrlTarget, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&typeA);
+    UA_NodeId_clear(&typeB);
+    UA_NodeId_clear(&varId);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3074,6 +3168,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, DeleteReference);
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidHasSubtype);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);

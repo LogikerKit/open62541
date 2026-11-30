@@ -2790,13 +2790,41 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.10): The SourceNode of a HasSubtype reference shall be an
+     * ObjectType, VariableType, DataType or ReferenceType and the TargetNode
+     * shall be of the same NodeClass as the SourceNode. AddNodes enforces this
+     * for the parent reference; references added later via AddReferences must be
+     * validated as well. With isForward == false the forward reference runs
+     * from the target to the source, so the roles are swapped. Remote targets
+     * have no local NodeClass and are not validated here. */
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_HASSUBTYPE && targetNode) {
+        const UA_NodeHead *subtypeSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *subtypeTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_NodeClass sourceClass = subtypeSource->nodeClass;
+        UA_Boolean sourceIsType =
+            (sourceClass == UA_NODECLASS_OBJECTTYPE ||
+             sourceClass == UA_NODECLASS_VARIABLETYPE ||
+             sourceClass == UA_NODECLASS_DATATYPE ||
+             sourceClass == UA_NODECLASS_REFERENCETYPE);
+        if(!sourceIsType || subtypeTarget->nodeClass != sourceClass) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasSubtype requires "
+                                "matching type NodeClasses");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where
