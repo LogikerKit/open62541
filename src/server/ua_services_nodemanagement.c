@@ -313,12 +313,6 @@ checkParentReference(UA_Server *server, UA_Session *session, const UA_NodeHead *
         return UA_STATUSCODE_BADREFERENCETYPEIDINVALID;
     }
 
-    if(refTypeIndex == UA_REFERENCETYPEINDEX_ORGANIZES &&
-       parentNodeClass != UA_NODECLASS_OBJECT &&
-       parentNodeClass != UA_NODECLASS_OBJECTTYPE &&
-       parentNodeClass != UA_NODECLASS_VIEW)
-        return UA_STATUSCODE_BADREFERENCENOTALLOWED;
-
     return UA_STATUSCODE_GOOD;
 }
 
@@ -853,10 +847,9 @@ copyAllChildren(UA_Server *server, UA_Session *session,
                 const UA_NodeId *source, const UA_NodeId *destination);
 
 static void
-Operation_addReference(UA_Server *server, UA_Session *session,
-                       const void *context /* unused */,
-                       const void *request /* UA_AddReferencesItem */,
-                       void *response /* UA_StatusCode */);
+addReferenceOperation(UA_Server *server, UA_Session *session,
+                      const UA_AddReferencesItem *item, UA_StatusCode *retval,
+                      UA_Boolean validateModel);
 
 UA_StatusCode
 addRefWithSession(UA_Server *server, UA_Session *session, const UA_NodeId *sourceId,
@@ -870,7 +863,7 @@ addRefWithSession(UA_Server *server, UA_Session *session, const UA_NodeId *sourc
     ref_item.targetNodeId.nodeId = *targetId;
 
     UA_StatusCode retval = UA_STATUSCODE_GOOD;
-    Operation_addReference(server, session, NULL, &ref_item, &retval);
+    addReferenceOperation(server, session, &ref_item, &retval, false);
     return retval;
 }
 
@@ -1120,7 +1113,7 @@ copyChild(UA_Server *server, UA_Session *session,
         newItem.isForward = true;
         newItem.targetNodeId = rd->nodeId;
         newItem.targetNodeClass = UA_NODECLASS_METHOD;
-        Operation_addReference(server, session, NULL, &newItem, &retval);
+        addReferenceOperation(server, session, &newItem, &retval, false);
         return retval;
     }
 
@@ -2840,9 +2833,9 @@ allowsSingleReference(const UA_NodeHead *node, UA_Byte ri, UA_Boolean inverse,
 }
 
 static void
-Operation_addReference_inner(UA_Server *server, UA_Session *session, void *context,
-                             const UA_AddReferencesItem *item, UA_StatusCode *retval) {
-    (void)context;
+Operation_addReference_inner(UA_Server *server, UA_Session *session,
+                             const UA_AddReferencesItem *item, UA_StatusCode *retval,
+                             UA_Boolean validateModel) {
     UA_assert(session);
     UA_LOCK_ASSERT(&server->serviceMutex);
     UA_Boolean firstChanged = false;
@@ -2897,32 +2890,35 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
     UA_Byte refTypeIndex = refType->referenceTypeNode.referenceTypeIndex;
     UA_NODESTORE_RELEASE(server, refType);
 
-    /* AlwaysGeneratesEvent does not have a fixed ReferenceType index. */
-    const UA_NodeId alwaysEventId = UA_NS0ID(ALWAYSGENERATESEVENT);
-    UA_Boolean alwaysGeneratesEvent = UA_NodeId_equal(&item->referenceTypeId, &alwaysEventId);
+    UA_Boolean alwaysGeneratesEvent = false;
     UA_UInt32 endpointAttributes = UA_NODEATTRIBUTESMASK_BROWSENAME |
         UA_NODEATTRIBUTESMASK_NODECLASS;
     UA_ReferenceTypeSet endpointRefs = UA_REFERENCETYPESET_NONE;
     UA_BrowseDirection endpointDirection = UA_BROWSEDIRECTION_INVALID;
-    if(alwaysGeneratesEvent || refTypeIndex == UA_REFERENCETYPEINDEX_GENERATESEVENT)
-        endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID;
-    if(refTypeIndex == UA_REFERENCETYPEINDEX_HASENCODING) {
-        endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID | UA_NODEATTRIBUTESMASK_ISABSTRACT;
-        endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION);
-        endpointDirection = UA_BROWSEDIRECTION_FORWARD;
-    } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASMODELLINGRULE) {
-        endpointRefs = UA_ReferenceTypeSet_union(
-            UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASMODELLINGRULE),
-            UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION));
-        endpointDirection = UA_BROWSEDIRECTION_FORWARD;
-    } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASINTERFACE) {
-        endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID | UA_NODEATTRIBUTESMASK_ISABSTRACT;
-    } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASTYPEDEFINITION) {
-        endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION);
-        endpointDirection = UA_BROWSEDIRECTION_FORWARD;
-    } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASSUBTYPE) {
-        endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
-        endpointDirection = UA_BROWSEDIRECTION_INVERSE;
+    if(validateModel) {
+        /* AlwaysGeneratesEvent has no fixed ReferenceType index. */
+        const UA_NodeId alwaysEventId = UA_NS0ID(ALWAYSGENERATESEVENT);
+        alwaysGeneratesEvent = UA_NodeId_equal(&item->referenceTypeId, &alwaysEventId);
+        if(alwaysGeneratesEvent || refTypeIndex == UA_REFERENCETYPEINDEX_GENERATESEVENT)
+            endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID;
+        if(refTypeIndex == UA_REFERENCETYPEINDEX_HASENCODING) {
+            endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID | UA_NODEATTRIBUTESMASK_ISABSTRACT;
+            endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION);
+            endpointDirection = UA_BROWSEDIRECTION_FORWARD;
+        } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASMODELLINGRULE) {
+            endpointRefs = UA_ReferenceTypeSet_union(
+                UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASMODELLINGRULE),
+                UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION));
+            endpointDirection = UA_BROWSEDIRECTION_FORWARD;
+        } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASINTERFACE) {
+            endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID | UA_NODEATTRIBUTESMASK_ISABSTRACT;
+        } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASTYPEDEFINITION) {
+            endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION);
+            endpointDirection = UA_BROWSEDIRECTION_FORWARD;
+        } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASSUBTYPE) {
+            endpointRefs = UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
+            endpointDirection = UA_BROWSEDIRECTION_INVERSE;
+        }
     }
 
     /* Read source/target metadata for validation and target-name hashes.
@@ -2975,9 +2971,11 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
         }
     }
 
+    UA_UInt32 sourceAttributes =
+        validateModel ? endpointAttributes : UA_NODEATTRIBUTESMASK_BROWSENAME;
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   endpointAttributes, endpointRefs, endpointDirection);
+                                   sourceAttributes, endpointRefs, endpointDirection);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
@@ -2985,28 +2983,29 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
         return;
     }
 
-    const UA_NodeHead *other = targetNode ? &targetNode->head : NULL;
-    const UA_NodeHead *from = item->isForward ? &sourceNode->head : other;
-    const UA_NodeHead *to = item->isForward ? other : &sourceNode->head;
-    if(!referenceEndpointsAllowed(server, refTypeIndex, alwaysGeneratesEvent,
-                                  from, to, item->targetNodeClass)) {
-        *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
-        goto cleanup;
-    }
+    if(validateModel) {
+        const UA_NodeHead *other = targetNode ? &targetNode->head : NULL;
+        const UA_NodeHead *from = item->isForward ? &sourceNode->head : other;
+        const UA_NodeHead *to = item->isForward ? other : &sourceNode->head;
+        if(!referenceEndpointsAllowed(server, refTypeIndex, alwaysGeneratesEvent,
+                                      from, to, item->targetNodeClass)) {
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
 
-    UA_ExpandedNodeId localId;
-    UA_ExpandedNodeId_init(&localId);
-    localId.nodeId = item->sourceNodeId;
-    if(((refTypeIndex == UA_REFERENCETYPEINDEX_HASTYPEDEFINITION ||
-         refTypeIndex == UA_REFERENCETYPEINDEX_HASMODELLINGRULE) && from &&
-        !allowsSingleReference(from, refTypeIndex, false,
-                               item->isForward ? &item->targetNodeId : &localId)) ||
-       (refTypeIndex == UA_REFERENCETYPEINDEX_HASSUBTYPE && to &&
-        to->nodeClass == UA_NODECLASS_REFERENCETYPE &&
-        !allowsSingleReference(to, refTypeIndex, true,
-                               item->isForward ? &localId : &item->targetNodeId))) {
-        *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
-        goto cleanup;
+        UA_ExpandedNodeId localId = UA_EXPANDEDNODEID_NULL;
+        localId.nodeId = item->sourceNodeId;
+        if(((refTypeIndex == UA_REFERENCETYPEINDEX_HASTYPEDEFINITION ||
+             refTypeIndex == UA_REFERENCETYPEINDEX_HASMODELLINGRULE) && from &&
+            !allowsSingleReference(from, refTypeIndex, false,
+                                   item->isForward ? &item->targetNodeId : &localId)) ||
+           (refTypeIndex == UA_REFERENCETYPEINDEX_HASSUBTYPE && to &&
+            to->nodeClass == UA_NODECLASS_REFERENCETYPE &&
+            !allowsSingleReference(to, refTypeIndex, true,
+                                   item->isForward ? &localId : &item->targetNodeId))) {
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where
@@ -3068,16 +3067,21 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 }
 
 static void
-Operation_addReference(UA_Server *server, UA_Session *session,
-                       const void *context /* unused */,
-                       const void *request /* UA_AddReferencesItem */,
-                       void *response /* UA_StatusCode */) {
-    void *operationContext = (void*)(uintptr_t)context;
-    const UA_AddReferencesItem *item = (const UA_AddReferencesItem*)request;
-    UA_StatusCode *retval = (UA_StatusCode*)response;
+addReferenceOperation(UA_Server *server, UA_Session *session,
+                      const UA_AddReferencesItem *item, UA_StatusCode *retval,
+                      UA_Boolean validateModel) {
     beginModelChange(server);
-    Operation_addReference_inner(server, session, operationContext, item, retval);
+    Operation_addReference_inner(server, session, item, retval, validateModel);
     endModelChange(server);
+}
+
+static void
+Operation_addReferenceService(UA_Server *server, UA_Session *session, const void *context,
+                              const void *request, void *response) {
+    (void)context;
+    /* Generated and runtime NodeSet loaders use the native C API. The new
+     * model checks apply to service requests, not to legacy model imports. */
+    addReferenceOperation(server, session, request, response, true);
 }
 
 UA_Boolean
@@ -3098,7 +3102,7 @@ Service_AddReferences(UA_Server *server, UA_Session *session,
 
     response->responseHeader.serviceResult =
         allocProcessServiceOperations(server, session,
-                                      Operation_addReference,
+                                      Operation_addReferenceService,
                                       NULL, &request->referencesToAddSize,
                                       &UA_TYPES[UA_TYPES_ADDREFERENCESITEM],
                                       &response->resultsSize,
@@ -3125,7 +3129,7 @@ UA_Server_addReference(UA_Server *server, const UA_NodeId sourceId,
 
     UA_StatusCode retval = UA_STATUSCODE_GOOD;
     lockServer(server);
-    Operation_addReference(server, &server->adminSession, NULL, &item, &retval);
+    addReferenceOperation(server, &server->adminSession, &item, &retval, false);
     unlockServer(server);
     return retval;
 }

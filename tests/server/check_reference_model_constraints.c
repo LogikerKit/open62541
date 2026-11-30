@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "server/ua_server_internal.h"
+#include "server/ua_services.h"
 #include "test_helpers.h"
 
 #include <check.h>
@@ -52,7 +53,26 @@ expanded(UA_NodeId id) {
 
 static UA_StatusCode
 linkNodes(UA_NodeId source, UA_NodeId referenceType, UA_NodeId target, UA_Boolean forward) {
-    return UA_Server_addReference(server, source, referenceType, expanded(target), forward);
+    UA_AddReferencesItem item;
+    UA_AddReferencesItem_init(&item);
+    item.sourceNodeId = source;
+    item.referenceTypeId = referenceType;
+    item.targetNodeId = expanded(target);
+    item.isForward = forward;
+    UA_AddReferencesRequest request;
+    UA_AddReferencesRequest_init(&request);
+    request.referencesToAdd = &item;
+    request.referencesToAddSize = 1;
+    UA_AddReferencesResponse response;
+    UA_AddReferencesResponse_init(&response);
+    lockServer(server);
+    Service_AddReferences(server, &server->adminSession, &request, &response);
+    unlockServer(server);
+    ck_assert_uint_eq(response.responseHeader.serviceResult, UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(response.resultsSize, 1);
+    UA_StatusCode status = response.results[0];
+    UA_AddReferencesResponse_clear(&response);
+    return status;
 }
 
 START_TEST(ReferenceCardinality) {
@@ -81,19 +101,6 @@ START_TEST(OrganizesAndEncoding) {
     ck_assert_uint_eq(linkNodes(type, UA_NS0ID(ORGANIZES), object, true), UA_STATUSCODE_GOOD);
     ck_assert_uint_eq(linkNodes(object, UA_NS0ID(ORGANIZES), UA_NS0ID(INT32), false),
                       UA_STATUSCODE_BADREFERENCENOTALLOWED);
-    UA_NodeId variable = UA_NODEID_NUMERIC(1, 60005);
-    ck_assert_uint_eq(UA_Server_addVariableNode(server, variable, object,
-                                               UA_NS0ID(HASCOMPONENT),
-                                               UA_QUALIFIEDNAME(1, "Variable"),
-                                               UA_NS0ID(BASEDATAVARIABLETYPE),
-                                               UA_VariableAttributes_default, NULL, NULL),
-                      UA_STATUSCODE_GOOD);
-    ck_assert_uint_eq(UA_Server_addObjectNode(server, UA_NODEID_NUMERIC(1, 60006), variable,
-                                            UA_NS0ID(ORGANIZES), UA_QUALIFIEDNAME(1, "Object"),
-                                            UA_NS0ID(BASEOBJECTTYPE),
-                                            UA_ObjectAttributes_default, NULL, NULL),
-                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
-
     UA_NodeId encoding = addObject(60003, UA_NS0ID(OBJECTSFOLDER),
                                    UA_NS0ID(ORGANIZES), UA_NS0ID(DATATYPEENCODINGTYPE));
     UA_NodeId structure = UA_NODEID_NUMERIC(1, 60004);
@@ -105,7 +112,48 @@ START_TEST(OrganizesAndEncoding) {
                       UA_STATUSCODE_GOOD);
     ck_assert_uint_eq(linkNodes(structure, UA_NS0ID(HASENCODING), object, true),
                       UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    UA_NodeId abstract = UA_NODEID_NUMERIC(1, 60007);
+    UA_DataTypeAttributes attributes = UA_DataTypeAttributes_default;
+    attributes.isAbstract = true;
+    ck_assert_uint_eq(UA_Server_addDataTypeNode(server, abstract, UA_NS0ID(STRUCTURE),
+                                              UA_NS0ID(HASSUBTYPE), UA_QUALIFIEDNAME(1, "Abstract"),
+                                              attributes, NULL, NULL), UA_STATUSCODE_GOOD);
+    UA_NodeId otherEncoding = addObject(60008, UA_NS0ID(OBJECTSFOLDER),
+                                        UA_NS0ID(ORGANIZES), UA_NS0ID(DATATYPEENCODINGTYPE));
+    ck_assert_uint_eq(linkNodes(abstract, UA_NS0ID(HASENCODING), otherEncoding, true),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+    ck_assert_uint_eq(linkNodes(otherEncoding, UA_NS0ID(HASENCODING), abstract, false),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+    ck_assert_uint_eq(UA_Server_addReference(server, abstract, UA_NS0ID(HASENCODING),
+                                            expanded(otherEncoding), true),
+                      UA_STATUSCODE_GOOD);
 } END_TEST
+
+#ifdef UA_GENERATED_NAMESPACE_ZERO_FULL
+START_TEST(PreserveLegacyNamespaceZeroEncoding) {
+    UA_BrowseDescription browse;
+    UA_BrowseDescription_init(&browse);
+    browse.nodeId = UA_NS0ID(FILTEROPERAND);
+    browse.referenceTypeId = UA_NS0ID(HASENCODING);
+    browse.browseDirection = UA_BROWSEDIRECTION_FORWARD;
+    UA_BrowseResult result = UA_Server_browse(server, 0, &browse);
+    ck_assert_uint_eq(result.statusCode, UA_STATUSCODE_GOOD);
+    UA_ExpandedNodeId binary = expanded(UA_NS0ID(FILTEROPERAND_ENCODING_DEFAULTBINARY));
+    UA_Boolean found = false;
+    for(size_t i = 0; i < result.referencesSize; ++i) {
+        if(UA_ExpandedNodeId_equal(&result.references[i].nodeId, &binary))
+            found = true;
+    }
+    UA_BrowseResult_clear(&result);
+    ck_assert(found);
+
+    UA_NodeId encoding = addObject(60001, UA_NS0ID(OBJECTSFOLDER),
+                                   UA_NS0ID(ORGANIZES), UA_NS0ID(DATATYPEENCODINGTYPE));
+    ck_assert_uint_eq(linkNodes(browse.nodeId, UA_NS0ID(HASENCODING), encoding, true),
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+} END_TEST
+#endif
 
 START_TEST(ModellingRuleAndInterface) {
     UA_NodeId type = addObjectType(60001, UA_NS0ID(BASEOBJECTTYPE), false);
@@ -124,7 +172,7 @@ START_TEST(ModellingRuleAndInterface) {
                       UA_STATUSCODE_BADREFERENCENOTALLOWED);
 } END_TEST
 
-#if defined(UA_ENABLE_METHODCALLS) && defined(UA_ENABLE_SUBSCRIPTIONS_EVENTS)
+#ifdef UA_ENABLE_SUBSCRIPTIONS_EVENTS
 static UA_NodeId
 addMethod(UA_UInt32 id, UA_NodeId parent) {
     UA_NodeId node = UA_NODEID_NUMERIC(1, id);
@@ -161,8 +209,11 @@ int main(void) {
     tcase_add_checked_fixture(tc, setup, teardown);
     tcase_add_test(tc, ReferenceCardinality);
     tcase_add_test(tc, OrganizesAndEncoding);
+#ifdef UA_GENERATED_NAMESPACE_ZERO_FULL
+    tcase_add_test(tc, PreserveLegacyNamespaceZeroEncoding);
+#endif
     tcase_add_test(tc, ModellingRuleAndInterface);
-#if defined(UA_ENABLE_METHODCALLS) && defined(UA_ENABLE_SUBSCRIPTIONS_EVENTS)
+#ifdef UA_ENABLE_SUBSCRIPTIONS_EVENTS
     tcase_add_test(tc, EventMethodDeclarations);
 #endif
     suite_add_tcase(suite, tc);
