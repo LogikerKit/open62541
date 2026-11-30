@@ -1176,6 +1176,87 @@ START_TEST(Server_HistorizingUnspecifiedTimeIsZero)
 }
 END_TEST
 
+static size_t historyTimestampReads;
+
+static void
+countRawRead(UA_Server *s, void *context, const UA_NodeId *sessionId, void *sessionContext,
+             const UA_RequestHeader *header, const UA_ReadRawModifiedDetails *details,
+             UA_TimestampsToReturn timestamps, UA_Boolean release, size_t nodesSize,
+             const UA_HistoryReadValueId *nodes, UA_HistoryReadResponse *response,
+             UA_HistoryData * const * const historyData) {
+    historyTimestampReads++;
+}
+
+static void
+countEventRead(UA_Server *s, void *context, const UA_NodeId *sessionId, void *sessionContext,
+               const UA_RequestHeader *header, const UA_ReadEventDetails *details,
+               UA_TimestampsToReturn timestamps, UA_Boolean release, size_t nodesSize,
+               const UA_HistoryReadValueId *nodes, UA_HistoryReadResponse *response,
+               UA_HistoryEvent * const * const historyData) {
+    historyTimestampReads++;
+}
+
+static UA_StatusCode
+readHistoryWithTimestamps(const UA_DataType *type, void *details,
+                          UA_TimestampsToReturn timestamps) {
+    UA_HistoryReadValueId node;
+    UA_HistoryReadValueId_init(&node);
+    node.nodeId = outNodeId;
+    UA_HistoryReadRequest request;
+    UA_HistoryReadRequest_init(&request);
+    request.historyReadDetails.encoding = UA_EXTENSIONOBJECT_DECODED;
+    request.historyReadDetails.content.decoded.type = type;
+    request.historyReadDetails.content.decoded.data = details;
+    request.nodesToRead = &node;
+    request.nodesToReadSize = 1;
+    request.timestampsToReturn = timestamps;
+
+    UA_HistoryReadResponse response;
+    UA_HistoryReadResponse_init(&response);
+    Service_HistoryRead(server, &server->adminSession, &request, &response);
+    UA_StatusCode result = response.responseHeader.serviceResult;
+    UA_HistoryReadResponse_clear(&response);
+    return result;
+}
+
+START_TEST(Server_HistorizingReadTimestampsToReturn) {
+    UA_HistoryDatabase *db = &UA_Server_getConfig(server)->historyDatabase;
+    UA_HistoryDatabase saved = *db;
+    UA_ReadRawModifiedDetails raw;
+    UA_ReadRawModifiedDetails_init(&raw);
+    UA_ReadEventDetails event;
+    UA_ReadEventDetails_init(&event);
+    const UA_DataType *rawType = &UA_TYPES[UA_TYPES_READRAWMODIFIEDDETAILS];
+    const UA_DataType *eventType = &UA_TYPES[UA_TYPES_READEVENTDETAILS];
+
+    lockServer(server);
+    historyTimestampReads = 0;
+    db->readRaw = countRawRead;
+    db->readEvent = countEventRead;
+    UA_StatusCode invalidRaw =
+        readHistoryWithTimestamps(rawType, &raw, UA_TIMESTAMPSTORETURN_INVALID);
+    UA_StatusCode neitherRaw =
+        readHistoryWithTimestamps(rawType, &raw, UA_TIMESTAMPSTORETURN_NEITHER);
+    UA_StatusCode invalidEvent =
+        readHistoryWithTimestamps(eventType, &event, UA_TIMESTAMPSTORETURN_INVALID);
+    size_t rejectedReads = historyTimestampReads;
+    UA_StatusCode bothRaw =
+        readHistoryWithTimestamps(rawType, &raw, UA_TIMESTAMPSTORETURN_BOTH);
+    UA_StatusCode neitherEvent =
+        readHistoryWithTimestamps(eventType, &event, UA_TIMESTAMPSTORETURN_NEITHER);
+    size_t acceptedReads = historyTimestampReads;
+    *db = saved;
+    unlockServer(server);
+
+    ck_assert_uint_eq(invalidRaw, UA_STATUSCODE_BADTIMESTAMPSTORETURNINVALID);
+    ck_assert_uint_eq(neitherRaw, UA_STATUSCODE_BADTIMESTAMPSTORETURNINVALID);
+    ck_assert_uint_eq(invalidEvent, UA_STATUSCODE_BADTIMESTAMPSTORETURNINVALID);
+    ck_assert_uint_eq(rejectedReads, 0);
+    ck_assert_uint_eq(bothRaw, UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(neitherEvent, UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(acceptedReads, 2);
+} END_TEST
+
 START_TEST(Server_HistorizingRandomIndexBackend)
 {
     UA_HistoryDataBackend backend = UA_HistoryDataBackend_randomindextest(testData);
@@ -1525,6 +1606,7 @@ testSuite_Client(void) {
     tcase_add_test(tc_server, Server_HistorizingStrategyValueSet);
     tcase_add_test(tc_server, Server_HistorizingBackendMemory);
     tcase_add_test(tc_server, Server_HistorizingUnspecifiedTimeIsZero);
+    tcase_add_test(tc_server, Server_HistorizingReadTimestampsToReturn);
     tcase_add_test(tc_server, Server_HistorizingRandomIndexBackend);
     tcase_add_test(tc_server, Server_HistorizingUpdateDelete);
     tcase_add_test(tc_server, Server_HistorizingUpdateInsert);
