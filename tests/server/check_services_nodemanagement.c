@@ -1838,6 +1838,94 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsHasEventSourceCycle) {
+    /* Part 3 (7.17): "Starting from Node A and only following References of
+     * the HasEventSource ReferenceType or of its subtypes it shall never be
+     * possible to return to A." HasNotifier is the NS0 subtype. AddReferences
+     * previously accepted cycles with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId a = addObjInstance(objectsNodeId, "cycA");
+    UA_NodeId b = addObjInstance(objectsNodeId, "cycB");
+    UA_NodeId c = addObjInstance(objectsNodeId, "cycC");
+    UA_NodeId d = addObjInstance(objectsNodeId, "cycD");
+    UA_NodeId e = addObjInstance(objectsNodeId, "cycE");
+    UA_NodeId g = addObjInstance(objectsNodeId, "cycG");
+    UA_NodeId h = addObjInstance(objectsNodeId, "cycH");
+
+    UA_NodeId hasEventSource = UA_NODEID_NUMERIC(0, UA_NS0ID_HASEVENTSOURCE);
+    UA_NodeId hasNotifier = UA_NODEID_NUMERIC(0, UA_NS0ID_HASNOTIFIER);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+
+    /* Build A -> B -> C with HasEventSource. */
+    target.nodeId = b;
+    UA_StatusCode st =
+        UA_Server_addReference(server, a, hasEventSource, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Direct cycle B -> A. */
+    target.nodeId = a;
+    st = UA_Server_addReference(server, b, hasEventSource, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    target.nodeId = c;
+    st = UA_Server_addReference(server, b, hasEventSource, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Indirect cycle C -> A via A -> B -> C. */
+    target.nodeId = a;
+    st = UA_Server_addReference(server, c, hasEventSource, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse request whose forward reference B -> A would close a cycle. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = b;
+    st = UA_Server_addReference(server, a, hasEventSource, invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* HasNotifier is a subtype of HasEventSource: A -> B is a different
+     * ReferenceType and allowed, but B -> A closes a cycle. */
+    target.nodeId = b;
+    st = UA_Server_addReference(server, a, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    target.nodeId = a;
+    st = UA_Server_addReference(server, b, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Mixed HasNotifier/HasEventSource cycle: C -> D HasNotifier is allowed,
+     * then D -> A HasEventSource closes the C/D/B/A loop. */
+    target.nodeId = d;
+    st = UA_Server_addReference(server, c, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    target.nodeId = a;
+    st = UA_Server_addReference(server, d, hasEventSource, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Control: E -> A does not create a cycle (A cannot reach E). */
+    target.nodeId = a;
+    st = UA_Server_addReference(server, e, hasEventSource, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward H -> G has no path G -> H. */
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = h;
+    st = UA_Server_addReference(server, g, hasEventSource, invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&a);
+    UA_NodeId_clear(&b);
+    UA_NodeId_clear(&c);
+    UA_NodeId_clear(&d);
+    UA_NodeId_clear(&e);
+    UA_NodeId_clear(&g);
+    UA_NodeId_clear(&h);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3163,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsHasEventSourceCycle);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);

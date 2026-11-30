@@ -2799,6 +2799,35 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
         return;
     }
 
+    /* Part 3 (7.17): "Starting from Node A and only following References of
+     * the HasEventSource ReferenceType or of its subtypes it shall never be
+     * possible to return to A." HasNotifier is the NS0 subtype of
+     * HasEventSource. Adding a reference would close a cycle exactly when the
+     * forward target can already reach the forward source following these
+     * reference types. With isForward == false the forward reference runs from
+     * the target to the source, so the roles are swapped. Remote targets have
+     * no local references and are not checked. */
+    if(targetNode &&
+       (refTypeIndex == UA_REFERENCETYPEINDEX_HASEVENTSOURCE ||
+        refTypeIndex == UA_REFERENCETYPEINDEX_HASNOTIFIER)) {
+        const UA_NodeHead *cycleFrom =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *cycleTo =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_ReferenceTypeSet eventSourceRefs =
+            UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASEVENTSOURCE);
+        UA_ReferenceTypeSet_add(&eventSourceRefs,
+                                UA_REFERENCETYPEINDEX_HASNOTIFIER);
+        if(isNodeInTree(server, &cycleFrom->nodeId, &cycleTo->nodeId,
+                        &eventSourceRefs)) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - it would create a "
+                                "HasEventSource/HasNotifier cycle");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
+    }
+
     /* Add the first direction. Use hash 0 for non-local targets where
      * targetNode is NULL (their browse name is not available locally). */
     UA_UInt32 targetNameHash = targetNode ?
