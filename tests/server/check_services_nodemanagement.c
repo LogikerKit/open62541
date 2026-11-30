@@ -1838,6 +1838,149 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidHasNotifierTarget) {
+    /* Part 3 (7.18): "The TargetNode of this ReferenceType [HasNotifier] shall
+     * be Objects that are a source of Event Subscriptions." A source of Event
+     * Subscriptions is an Object with the SubscribeToEvents bit set in its
+     * EventNotifier attribute (Part 3, 7.17). AddReferences previously accepted
+     * any target NodeClass with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId baseObjectType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+    UA_NodeId baseObject = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+
+    /* Create the Objects with the EventNotifier attribute set as needed. */
+    UA_NodeId srcObj;
+    UA_NodeId_init(&srcObj);
+    UA_ObjectAttributes oAttr = UA_ObjectAttributes_default;
+    oAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfSrc");
+    oAttr.eventNotifier = UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT;
+    UA_StatusCode st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 93101), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "nfSrc"), baseObject, oAttr, NULL, &srcObj);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId plainObj;
+    UA_NodeId_init(&plainObj);
+    oAttr = UA_ObjectAttributes_default;
+    oAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfPlain");
+    oAttr.eventNotifier = 0;
+    st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 93102), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "nfPlain"), baseObject, oAttr, NULL, &plainObj);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId notifier;
+    UA_NodeId_init(&notifier);
+    oAttr = UA_ObjectAttributes_default;
+    oAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfNotifier");
+    oAttr.eventNotifier = UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT;
+    st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 93103), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "nfNotifier"), baseObject, oAttr, NULL, &notifier);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId invObj;
+    UA_NodeId_init(&invObj);
+    oAttr = UA_ObjectAttributes_default;
+    oAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfInv");
+    oAttr.eventNotifier = UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT;
+    st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 93104), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "nfInv"), baseObject, oAttr, NULL, &invObj);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId invObj2;
+    UA_NodeId_init(&invObj2);
+    oAttr = UA_ObjectAttributes_default;
+    oAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfInv2");
+    oAttr.eventNotifier = UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT;
+    st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 93105), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "nfInv2"), baseObject, oAttr, NULL, &invObj2);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* A Variable and an ObjectType as invalid targets. */
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    st = UA_Server_addVariableNode(
+        server, UA_NODEID_NUMERIC(1, 93106), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "nfVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_ObjectTypeAttributes otAttr = UA_ObjectTypeAttributes_default;
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "nfType");
+    UA_NodeId objType;
+    UA_NodeId_init(&objType);
+    st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 93107), baseObjectType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "nfType"), otAttr, NULL, &objType);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId hasNotifier = UA_NODEID_NUMERIC(0, UA_NS0ID_HASNOTIFIER);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+
+    /* Object without the SubscribeToEvents bit. */
+    target.nodeId = plainObj;
+    st = UA_Server_addReference(server, srcObj, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Variable target. */
+    target.nodeId = varId;
+    st = UA_Server_addReference(server, srcObj, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* ObjectType target. */
+    target.nodeId = objType;
+    st = UA_Server_addReference(server, srcObj, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Control: Object with the SubscribeToEvents bit. */
+    target.nodeId = notifier;
+    st = UA_Server_addReference(server, srcObj, hasNotifier, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse direction whose forward target lacks the bit:
+     * forward invObj2 -> plainObj (the source of the request is the forward
+     * target). */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = invObj2;
+    st = UA_Server_addReference(server, plainObj, hasNotifier, invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse control: forward invObj -> notifier. */
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = invObj;
+    st = UA_Server_addReference(server, notifier, hasNotifier, invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&srcObj);
+    UA_NodeId_clear(&plainObj);
+    UA_NodeId_clear(&notifier);
+    UA_NodeId_clear(&invObj);
+    UA_NodeId_clear(&invObj2);
+    UA_NodeId_clear(&varId);
+    UA_NodeId_clear(&objType);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3218,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidHasNotifierTarget);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);

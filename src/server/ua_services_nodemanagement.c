@@ -2766,7 +2766,8 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
         targetNode =
             UA_NODESTORE_GET_SELECTIVE(server, &item->targetNodeId.nodeId,
                                        UA_NODEATTRIBUTESMASK_BROWSENAME |
-                                       UA_NODEATTRIBUTESMASK_NODECLASS,
+                                       UA_NODEATTRIBUTESMASK_NODECLASS |
+                                       UA_NODEATTRIBUTESMASK_EVENTNOTIFIER,
                                        UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
         if(!targetNode) {
             UA_LOG_DEBUG_SESSION(server->config.logging, session,
@@ -2790,13 +2791,40 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS |
+                                   UA_NODEATTRIBUTESMASK_EVENTNOTIFIER,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.18): "The TargetNode of this ReferenceType [HasNotifier] shall
+     * be Objects that are a source of Event Subscriptions." A source of Event
+     * Subscriptions is an Object with the SubscribeToEvents bit set in its
+     * EventNotifier attribute (Part 3, 7.17). AddNodes and the event test setup
+     * create conforming references, but references added later via
+     * AddReferences must be validated as well. With isForward == false the
+     * forward reference runs from the target to the source, so the roles are
+     * swapped. Remote targets have no local EventNotifier and are not
+     * checked. */
+    if(targetNode && refTypeIndex == UA_REFERENCETYPEINDEX_HASNOTIFIER) {
+        const UA_Node *notifierTarget =
+            item->isForward ? targetNode : sourceNode;
+        UA_Boolean targetOk =
+            (notifierTarget->head.nodeClass == UA_NODECLASS_OBJECT &&
+             (notifierTarget->objectNode.eventNotifier &
+              UA_EVENTNOTIFIER_SUBSCRIBE_TO_EVENT) != 0);
+        if(!targetOk) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasNotifier requires an "
+                                "Object target with the SubscribeToEvents bit");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where
