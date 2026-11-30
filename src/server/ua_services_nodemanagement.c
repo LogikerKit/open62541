@@ -2790,13 +2790,50 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.16): The SourceNode of an AlwaysGeneratesEvent reference shall
+     * be a Method InstanceDeclaration. The TargetNode shall be an ObjectType
+     * representing EventTypes, that is, BaseEventType or one of its subtypes.
+     * AlwaysGeneratesEvent has no fixed ReferenceType index, so compare the
+     * NodeId. AddReferences previously accepted arbitrary NodeClass pairs.
+     * With isForward == false the forward reference runs from the target to the
+     * source, so the roles are swapped. Remote targets have no local NodeClass
+     * and are not checked. */
+    const UA_NodeId alwaysGeneratesEventId =
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ALWAYSGENERATESEVENT);
+    if(UA_NodeId_equal(&item->referenceTypeId, &alwaysGeneratesEventId) &&
+       targetNode) {
+        const UA_NodeHead *ageSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *ageTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_Boolean sourceOk = (ageSource->nodeClass == UA_NODECLASS_METHOD);
+        UA_Boolean targetOk = false;
+        if(ageTarget->nodeClass == UA_NODECLASS_OBJECTTYPE) {
+            const UA_NodeId baseEventType =
+                UA_NODEID_NUMERIC(0, UA_NS0ID_BASEEVENTTYPE);
+            UA_ReferenceTypeSet subtypeRefs =
+                UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
+            targetOk = isNodeInTree(server, &ageTarget->nodeId, &baseEventType,
+                                    &subtypeRefs);
+        }
+        if(!sourceOk || !targetOk) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - AlwaysGeneratesEvent "
+                                "requires a Method source and an EventType "
+                                "ObjectType target");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where

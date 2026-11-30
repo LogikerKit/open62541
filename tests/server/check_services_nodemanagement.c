@@ -1838,6 +1838,137 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidAlwaysGeneratesEvent) {
+    /* Part 3 (7.16): The SourceNode of an AlwaysGeneratesEvent reference shall
+     * be a Method InstanceDeclaration. The TargetNode shall be an ObjectType
+     * representing EventTypes (BaseEventType or one of its subtypes).
+     * AddReferences previously accepted arbitrary NodeClass pairs with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId baseObjectType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+    UA_NodeId baseEventType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEEVENTTYPE);
+    UA_NodeId folderType = UA_NODEID_NUMERIC(0, UA_NS0ID_FOLDERTYPE);
+    UA_NodeId int32 = UA_NODEID_NUMERIC(0, UA_NS0ID_INT32);
+
+    UA_NodeId objId = addObjInstance(objectsNodeId, "ageObj");
+    UA_NodeId obj2 = addObjInstance(objectsNodeId, "ageObj2");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "ageVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    UA_StatusCode st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "ageVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Two Methods: one for the forward control, one for the inverse control. */
+    UA_MethodAttributes mAttr = UA_MethodAttributes_default;
+    mAttr.displayName = UA_LOCALIZEDTEXT("en-US", "ageMethod1");
+    mAttr.executable = true;
+    mAttr.userExecutable = true;
+    UA_NodeId method1;
+    UA_NodeId_init(&method1);
+    st = UA_Server_addMethodNode(
+        server, UA_NODEID_NUMERIC(1, 89001), objId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+        UA_QUALIFIEDNAME(1, "ageMethod1"), mAttr, NULL, 0, NULL, 0, NULL,
+        NULL, &method1);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    mAttr.displayName = UA_LOCALIZEDTEXT("en-US", "ageMethod2");
+    UA_NodeId method2;
+    UA_NodeId_init(&method2);
+    st = UA_Server_addMethodNode(
+        server, UA_NODEID_NUMERIC(1, 89002), objId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+        UA_QUALIFIEDNAME(1, "ageMethod2"), mAttr, NULL, 0, NULL, 0, NULL,
+        NULL, &method2);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId alwaysGeneratesEvent =
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ALWAYSGENERATESEVENT);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+    target.nodeId = baseEventType;
+
+    /* Object instance source. */
+    st = UA_Server_addReference(server, objId, alwaysGeneratesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Variable instance source. */
+    st = UA_Server_addReference(server, varId, alwaysGeneratesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* DataType source. */
+    st = UA_Server_addReference(server, int32, alwaysGeneratesEvent, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* ObjectType source. */
+    st = UA_Server_addReference(server, baseObjectType, alwaysGeneratesEvent,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is an ObjectType but not an EventType. */
+    target.nodeId = folderType;
+    st = UA_Server_addReference(server, method1, alwaysGeneratesEvent,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is an Object instance. */
+    target.nodeId = obj2;
+    st = UA_Server_addReference(server, method1, alwaysGeneratesEvent,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a Variable. */
+    target.nodeId = varId;
+    st = UA_Server_addReference(server, method1, alwaysGeneratesEvent,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a DataType. */
+    target.nodeId = int32;
+    st = UA_Server_addReference(server, method1, alwaysGeneratesEvent,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction whose forward source is an Object instance. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = obj2;
+    st = UA_Server_addReference(server, baseEventType, alwaysGeneratesEvent,
+                                invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Control: Method -> BaseEventType. */
+    target.nodeId = baseEventType;
+    st = UA_Server_addReference(server, method1, alwaysGeneratesEvent,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward method2 -> BaseEventType via isForward=false. */
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = method2;
+    st = UA_Server_addReference(server, baseEventType, alwaysGeneratesEvent,
+                                invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&objId);
+    UA_NodeId_clear(&obj2);
+    UA_NodeId_clear(&varId);
+    UA_NodeId_clear(&method1);
+    UA_NodeId_clear(&method2);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3206,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidAlwaysGeneratesEvent);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);
