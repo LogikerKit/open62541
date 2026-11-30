@@ -968,6 +968,33 @@ START_TEST(ReadSingleAttributeSourceTimestampOnValueError) {
     UA_DataValue_clear(&resp);
 } END_TEST
 
+START_TEST(ReadSingleAttributeDataEncodingNamespace) {
+    /* The DataEncoding is a QualifiedName. The standard encodings live in
+     * namespace 0; a matching name in another namespace does not identify the
+     * standard encoding node and must not be accepted. CreateMonitoredItems
+     * enforces the same namespaceIndex check for the same ReadValueId. */
+    UA_ReadValueId rvi;
+    UA_ReadValueId_init(&rvi);
+    rvi.nodeId = UA_NODEID_STRING(1, "the.answer");
+    rvi.attributeId = UA_ATTRIBUTEID_VALUE;
+    rvi.dataEncoding = UA_QUALIFIEDNAME(0, "Default Binary");
+
+    UA_DataValue resp = UA_Server_read(server, &rvi, UA_TIMESTAMPSTORETURN_NEITHER);
+    ck_assert_int_eq(UA_STATUSCODE_GOOD, resp.status);
+    ck_assert(resp.hasValue);
+    UA_DataValue_clear(&resp);
+
+    /* Same name in a non-zero namespace: not the standard binary encoding. */
+    UA_ReadValueId_init(&rvi);
+    rvi.nodeId = UA_NODEID_STRING(1, "the.answer");
+    rvi.attributeId = UA_ATTRIBUTEID_VALUE;
+    rvi.dataEncoding = UA_QUALIFIEDNAME(1, "Default Binary");
+
+    resp = UA_Server_read(server, &rvi, UA_TIMESTAMPSTORETURN_NEITHER);
+    ck_assert_int_eq(UA_STATUSCODE_BADDATAENCODINGINVALID, resp.status);
+    UA_DataValue_clear(&resp);
+} END_TEST
+
 START_TEST(ReadSingleAttributeDataTypeDefinitionWithoutTimestamp) {
     UA_ReadValueId rvi;
     UA_ReadValueId_init(&rvi);
@@ -2467,6 +2494,7 @@ static Suite * testSuite_services_attributes(void) {
     tcase_add_test(tc_readSingleAttributes, ReadSingleDataSourceAttributeArrayDimensionsWithoutTimestamp);
     tcase_add_test(tc_readSingleAttributes, ReadSingleAttributeServerTimestampOnError);
     tcase_add_test(tc_readSingleAttributes, ReadSingleAttributeSourceTimestampOnValueError);
+    tcase_add_test(tc_readSingleAttributes, ReadSingleAttributeDataEncodingNamespace);
     tcase_add_test(tc_readSingleAttributes, ReadSingleAttributeDataTypeDefinitionWithoutTimestamp);
     tcase_add_test(tc_readSingleAttributes,
                    ReadSingleAttributeDataTypeDefinitionForSimpleType);

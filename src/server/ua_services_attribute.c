@@ -636,9 +636,14 @@ Operation_ReadWithNode(UA_Server *server, UA_Session *session,
                          "Read attribute %"PRIi32 " of Node %N",
                          id->attributeId, node->head.nodeId);
 
-    /* Only Binary Encoding is supported */
+    /* Only the standard Binary Encoding is supported. The DataEncoding is a
+     * QualifiedName; the standard encodings live in namespace 0. A name that
+     * matches but carries another namespaceIndex does not identify the
+     * standard encoding node, so it must not be accepted. CreateMonitoredItems
+     * enforces the same namespaceIndex check for the same ReadValueId. */
     if(id->dataEncoding.name.length > 0 &&
-       !UA_String_equal(&binEncoding, &id->dataEncoding.name)) {
+       (id->dataEncoding.namespaceIndex != 0 ||
+        !UA_String_equal(&binEncoding, &id->dataEncoding.name))) {
         if(UA_String_equal(&xmlEncoding, &id->dataEncoding.name) ||
            UA_String_equal(&jsonEncoding, &id->dataEncoding.name))
            v->status = UA_STATUSCODE_BADDATAENCODINGUNSUPPORTED;
