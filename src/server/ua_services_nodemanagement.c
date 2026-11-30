@@ -2790,13 +2790,57 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.14): The SourceNode of a HasEncoding reference shall be a
+     * subtype of the Structure DataType. The TargetNode shall be an Object of
+     * the ObjectType DataTypeEncodingType or one of its subtypes. The loader
+     * creates conforming encodings; references added later via AddReferences
+     * must be validated as well. With isForward == false the forward reference
+     * runs from the target to the source, so the roles are swapped. Remote
+     * targets have no local NodeClass and are not checked. */
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_HASENCODING && targetNode) {
+        const UA_NodeHead *encodingSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *encodingTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_ReferenceTypeSet subtypeRefs =
+            UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
+        const UA_NodeId structureId = UA_NODEID_NUMERIC(0, UA_NS0ID_STRUCTURE);
+        const UA_NodeId encodingTypeId =
+            UA_NODEID_NUMERIC(0, UA_NS0ID_DATATYPEENCODINGTYPE);
+        UA_Boolean valid = false;
+        if(encodingSource->nodeClass == UA_NODECLASS_DATATYPE &&
+           encodingTarget->nodeClass == UA_NODECLASS_OBJECT &&
+           isNodeInTree(server, &encodingSource->nodeId, &structureId,
+                        &subtypeRefs)) {
+            /* The TargetNode must be typed DataTypeEncodingType or a subtype */
+            const UA_Node *targetType =
+                getNodeType(server, encodingTarget, UA_NODEATTRIBUTESMASK_NODEID,
+                            UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION),
+                            UA_BROWSEDIRECTION_FORWARD);
+            if(targetType) {
+                valid = isNodeInTree(server, &targetType->head.nodeId,
+                                     &encodingTypeId, &subtypeRefs);
+                UA_NODESTORE_RELEASE(server, targetType);
+            }
+        }
+        if(!valid) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasEncoding requires a "
+                                "Structure DataType and a DataTypeEncodingType "
+                                "Object");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where

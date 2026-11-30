@@ -1838,6 +1838,125 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidHasEncoding) {
+    /* Part 3 (7.14): The SourceNode of a HasEncoding reference shall be a
+     * subtype of the Structure DataType. The TargetNode shall be an Object of
+     * the ObjectType DataTypeEncodingType or one of its subtypes. AddNodes and
+     * the loader create conforming encodings; AddReferences previously
+     * accepted arbitrary NodeClass pairs with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId structure = UA_NODEID_NUMERIC(0, UA_NS0ID_STRUCTURE);
+    UA_NodeId encodingType =
+        UA_NODEID_NUMERIC(0, UA_NS0ID_DATATYPEENCODINGTYPE);
+
+    UA_DataTypeAttributes dtAttr = UA_DataTypeAttributes_default;
+    dtAttr.displayName = UA_LOCALIZEDTEXT("en-US", "encStructA");
+    UA_NodeId structA;
+    UA_NodeId_init(&structA);
+    UA_StatusCode st = UA_Server_addDataTypeNode(
+        server, UA_NODEID_NUMERIC(1, 85001), structure,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "encStructA"), dtAttr, NULL, &structA);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    dtAttr.displayName = UA_LOCALIZEDTEXT("en-US", "encStructB");
+    UA_NodeId structB;
+    UA_NodeId_init(&structB);
+    st = UA_Server_addDataTypeNode(
+        server, UA_NODEID_NUMERIC(1, 85002), structure,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "encStructB"), dtAttr, NULL, &structB);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_ObjectAttributes encAttr = UA_ObjectAttributes_default;
+    encAttr.displayName = UA_LOCALIZEDTEXT("en-US", "encObjA");
+    UA_NodeId encA;
+    UA_NodeId_init(&encA);
+    st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 85003), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "encObjA"), encodingType, encAttr, NULL, &encA);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    encAttr.displayName = UA_LOCALIZEDTEXT("en-US", "encObjB");
+    UA_NodeId encB;
+    UA_NodeId_init(&encB);
+    st = UA_Server_addObjectNode(
+        server, UA_NODEID_NUMERIC(1, 85004), objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "encObjB"), encodingType, encAttr, NULL, &encB);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId plainObj = addObjInstance(objectsNodeId, "encPlainObj");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "encVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "encVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId hasEncoding = UA_NODEID_NUMERIC(0, UA_NS0ID_HASENCODING);
+    UA_NodeId int32 = UA_NODEID_NUMERIC(0, UA_NS0ID_INT32);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+    target.nodeId = encA;
+
+    /* Source Int32 is a DataType but not a subtype of Structure. */
+    st = UA_Server_addReference(server, int32, hasEncoding, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a plain Object, not typed DataTypeEncodingType. */
+    target.nodeId = plainObj;
+    st = UA_Server_addReference(server, structA, hasEncoding, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Source is a Variable, not a DataType. */
+    target.nodeId = encA;
+    st = UA_Server_addReference(server, varId, hasEncoding, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Source is an Object, not a DataType. */
+    st = UA_Server_addReference(server, plainObj, hasEncoding, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction whose forward source is a plain Object. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = plainObj;
+    st = UA_Server_addReference(server, encA, hasEncoding, invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Control: Structure subtype -> DataTypeEncodingType Object. */
+    target.nodeId = encA;
+    st = UA_Server_addReference(server, structA, hasEncoding, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward Structure subtype -> DataTypeEncodingType. */
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = structB;
+    st = UA_Server_addReference(server, encB, hasEncoding, invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&structA);
+    UA_NodeId_clear(&structB);
+    UA_NodeId_clear(&encA);
+    UA_NodeId_clear(&encB);
+    UA_NodeId_clear(&plainObj);
+    UA_NodeId_clear(&varId);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3194,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidHasEncoding);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);
