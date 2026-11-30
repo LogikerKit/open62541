@@ -3081,7 +3081,8 @@ Operation_addReferenceService(UA_Server *server, UA_Session *session, const void
     (void)context;
     /* Generated and runtime NodeSet loaders use the native C API. The new
      * model checks apply to service requests, not to legacy model imports. */
-    addReferenceOperation(server, session, request, response, true);
+    addReferenceOperation(server, session, (const UA_AddReferencesItem*)request,
+                          (UA_StatusCode*)response, true);
 }
 
 UA_Boolean
