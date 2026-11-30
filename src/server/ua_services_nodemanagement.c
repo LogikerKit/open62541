@@ -304,12 +304,6 @@ checkParentReference(UA_Server *server, UA_Session *session, const UA_NodeHead *
         return UA_STATUSCODE_GOOD;
     }
 
-    if(refTypeIndex == UA_REFERENCETYPEINDEX_ORGANIZES &&
-       parentNodeClass != UA_NODECLASS_OBJECT &&
-       parentNodeClass != UA_NODECLASS_OBJECTTYPE &&
-       parentNodeClass != UA_NODECLASS_VIEW)
-        return UA_STATUSCODE_BADREFERENCENOTALLOWED;
-
     /* Test if the referencetype is hierarchical */
     const UA_NodeId hierarchRefs = UA_NS0ID(HIERARCHICALREFERENCES);
     if(!isNodeInTree_singleRef(server, referenceTypeId, &hierarchRefs,
@@ -318,6 +312,12 @@ checkParentReference(UA_Server *server, UA_Session *session, const UA_NodeHead *
                    "Reference type to the parent is not hierarchical");
         return UA_STATUSCODE_BADREFERENCETYPEIDINVALID;
     }
+
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_ORGANIZES &&
+       parentNodeClass != UA_NODECLASS_OBJECT &&
+       parentNodeClass != UA_NODECLASS_OBJECTTYPE &&
+       parentNodeClass != UA_NODECLASS_VIEW)
+        return UA_STATUSCODE_BADREFERENCENOTALLOWED;
 
     return UA_STATUSCODE_GOOD;
 }
