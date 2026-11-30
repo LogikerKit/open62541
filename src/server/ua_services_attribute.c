@@ -2737,6 +2737,18 @@ Service_HistoryRead(UA_Server *server, UA_Session *session,
         return true;
     }
 
+    /* Part 4 HistoryRead excludes NEITHER when retrieving Variable values.
+     * For Event history applicability is per field (Part 11); do not use
+     * the value-history rule to reject an entire event request. */
+    if(request->timestampsToReturn < UA_TIMESTAMPSTORETURN_SOURCE ||
+       request->timestampsToReturn > UA_TIMESTAMPSTORETURN_NEITHER ||
+       (readKind != HISTORYREAD_EVENT &&
+        request->timestampsToReturn == UA_TIMESTAMPSTORETURN_NEITHER)) {
+        response->responseHeader.serviceResult =
+            UA_STATUSCODE_BADTIMESTAMPSTORETURNINVALID;
+        return true;
+    }
+
     /* Allocate a temporary array to forward the result pointers to the
      * backend */
     void **historyData = (void **)
