@@ -1615,21 +1615,6 @@ registerRefType(char *forwName, char *invName) {
     return outNodeId;
 }
 
-static UA_NodeId
-addObjInstance(const UA_NodeId parentNodeId, char *dispName) {
-    UA_NodeId outNodeId;
-    UA_ObjectAttributes oAttr = UA_ObjectAttributes_default;
-    oAttr.displayName = UA_LOCALIZEDTEXT(NULL, dispName);
-    UA_QualifiedName browseName = UA_QUALIFIEDNAME(1, dispName);
-    UA_StatusCode st =
-        UA_Server_addObjectNode(server, UA_NODEID_NULL,
-                                parentNodeId, UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
-                                browseName, UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE),
-                                oAttr, NULL, &outNodeId);
-    ck_assert(st == UA_STATUSCODE_GOOD);
-    return outNodeId;
-}
-
 static void
 assertExpandedAdd(UA_AddNodesItem *item, UA_StatusCode expected, const UA_NodeId *id) {
     UA_AddNodesRequest request;
@@ -1670,6 +1655,12 @@ START_TEST(AddNodesExpandedNodeIdNamespaces) {
     item.requestedNewNodeId.serverIndex = 1;
     assertExpandedAdd(&item, UA_STATUSCODE_BADNODEIDREJECTED, NULL);
     item.requestedNewNodeId.serverIndex = 0;
+    item.parentNodeId.serverIndex = 1;
+    assertExpandedAdd(&item, UA_STATUSCODE_BADNOTIMPLEMENTED, NULL);
+    item.parentNodeId.serverIndex = 0;
+    item.typeDefinition.serverIndex = 1;
+    assertExpandedAdd(&item, UA_STATUSCODE_BADNOTIMPLEMENTED, NULL);
+    item.typeDefinition.serverIndex = 0;
     item.parentNodeId.namespaceUri = UA_STRING("http://opcfoundation.org/UA/");
     assertExpandedAdd(&item, UA_STATUSCODE_BADPARENTNODEIDINVALID, NULL);
     item.parentNodeId.namespaceUri = UA_STRING_NULL;
@@ -1679,6 +1670,21 @@ START_TEST(AddNodesExpandedNodeIdNamespaces) {
     UA_NodeId want = UA_NODEID_NUMERIC(ns, 60100);
     assertExpandedAdd(&item, UA_STATUSCODE_GOOD, &want);
 } END_TEST
+
+static UA_NodeId
+addObjInstance(const UA_NodeId parentNodeId, char *dispName) {
+    UA_NodeId outNodeId;
+    UA_ObjectAttributes oAttr = UA_ObjectAttributes_default;
+    oAttr.displayName = UA_LOCALIZEDTEXT(NULL, dispName);
+    UA_QualifiedName browseName = UA_QUALIFIEDNAME(1, dispName);
+    UA_StatusCode st =
+        UA_Server_addObjectNode(server, UA_NODEID_NULL,
+                                parentNodeId, UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+                                browseName, UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE),
+                                oAttr, NULL, &outNodeId);
+    ck_assert(st == UA_STATUSCODE_GOOD);
+    return outNodeId;
+}
 
 START_TEST(AddDoubleReference) {
     // create two different reference types
