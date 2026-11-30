@@ -2790,13 +2790,40 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.20): The SourceNode of a HasAddIn reference shall be an Object
+     * or ObjectType. The TargetNode shall be an Object. HasAddIn has no fixed
+     * ReferenceType index, so compare the NodeId. AddReferences previously
+     * accepted arbitrary NodeClass pairs. With isForward == false the forward
+     * reference runs from the target to the source, so the roles are swapped.
+     * Remote targets have no local NodeClass and are not checked. */
+    const UA_NodeId hasAddInId = UA_NODEID_NUMERIC(0, UA_NS0ID_HASADDIN);
+    if(UA_NodeId_equal(&item->referenceTypeId, &hasAddInId) && targetNode) {
+        const UA_NodeHead *addInSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *addInTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_Boolean sourceOk =
+            (addInSource->nodeClass == UA_NODECLASS_OBJECT ||
+             addInSource->nodeClass == UA_NODECLASS_OBJECTTYPE);
+        UA_Boolean targetOk =
+            (addInTarget->nodeClass == UA_NODECLASS_OBJECT);
+        if(!sourceOk || !targetOk) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasAddIn requires an "
+                                "Object/ObjectType source and an Object target");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where

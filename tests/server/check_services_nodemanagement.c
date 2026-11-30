@@ -1838,6 +1838,131 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidHasAddIn) {
+    /* Part 3 (7.20): The SourceNode of a HasAddIn reference shall be an Object
+     * or ObjectType. The TargetNode shall be an Object. AddReferences
+     * previously accepted arbitrary NodeClass pairs with Good. HasAddIn is
+     * i=17604 and has no fixed ReferenceType index. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId baseObjectType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+    UA_NodeId int32 = UA_NODEID_NUMERIC(0, UA_NS0ID_INT32);
+    UA_NodeId organizesType = UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES);
+
+    UA_NodeId objA = addObjInstance(objectsNodeId, "adObjA");
+    UA_NodeId objB = addObjInstance(objectsNodeId, "adObjB");
+    UA_NodeId objC = addObjInstance(objectsNodeId, "adObjC");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "adVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    UA_StatusCode st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "adVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_MethodAttributes mAttr = UA_MethodAttributes_default;
+    mAttr.displayName = UA_LOCALIZEDTEXT("en-US", "adMethod");
+    mAttr.executable = true;
+    mAttr.userExecutable = true;
+    UA_NodeId methodId;
+    UA_NodeId_init(&methodId);
+    st = UA_Server_addMethodNode(
+        server, UA_NODEID_NULL, objA,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+        UA_QUALIFIEDNAME(1, "adMethod"), mAttr, NULL, 0, NULL, 0, NULL,
+        NULL, &methodId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_ObjectTypeAttributes otAttr = UA_ObjectTypeAttributes_default;
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "adType");
+    UA_NodeId typeId;
+    UA_NodeId_init(&typeId);
+    st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 90001), baseObjectType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "adType"), otAttr, NULL, &typeId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId hasAddIn = UA_NODEID_NUMERIC(0, UA_NS0ID_HASADDIN);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+    target.nodeId = objB;
+
+    /* Variable source. */
+    st = UA_Server_addReference(server, varId, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Method source. */
+    st = UA_Server_addReference(server, methodId, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* DataType source. */
+    st = UA_Server_addReference(server, int32, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* ReferenceType source. */
+    st = UA_Server_addReference(server, organizesType, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is an ObjectType. */
+    target.nodeId = typeId;
+    st = UA_Server_addReference(server, objA, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a Variable. */
+    target.nodeId = varId;
+    st = UA_Server_addReference(server, objA, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a Method. */
+    target.nodeId = methodId;
+    st = UA_Server_addReference(server, objA, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a DataType. */
+    target.nodeId = int32;
+    st = UA_Server_addReference(server, objA, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction whose forward source is a Variable. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = varId;
+    st = UA_Server_addReference(server, objB, hasAddIn, invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Controls: Object -> Object and ObjectType -> Object. */
+    target.nodeId = objB;
+    st = UA_Server_addReference(server, objA, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(server, typeId, hasAddIn, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward fresh Object -> Object via isForward=false. */
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = objC;
+    st = UA_Server_addReference(server, objB, hasAddIn, invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&objA);
+    UA_NodeId_clear(&objB);
+    UA_NodeId_clear(&objC);
+    UA_NodeId_clear(&varId);
+    UA_NodeId_clear(&methodId);
+    UA_NodeId_clear(&typeId);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3200,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidHasAddIn);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);
