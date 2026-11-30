@@ -2790,13 +2790,36 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.11): The SourceNode of an Organizes reference shall be an
+     * Object, ObjectType or a View. The TargetNode can be of any NodeClass.
+     * AddNodes always organizes below an Object parent; references added later
+     * via AddReferences must be validated as well. With isForward == false the
+     * forward reference runs from the target to the source, so the roles are
+     * swapped. Remote targets have no local NodeClass and are not checked. */
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_ORGANIZES && targetNode) {
+        const UA_NodeHead *orgSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        UA_NodeClass sourceClass = orgSource->nodeClass;
+        if(sourceClass != UA_NODECLASS_OBJECT &&
+           sourceClass != UA_NODECLASS_OBJECTTYPE &&
+           sourceClass != UA_NODECLASS_VIEW) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - the SourceNode of an "
+                                "Organizes reference must be an Object, "
+                                "ObjectType or View");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where

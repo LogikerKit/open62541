@@ -1838,6 +1838,106 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidOrganizesSource) {
+    /* Part 3 (7.11): The SourceNode of an Organizes reference shall be an
+     * Object, ObjectType or a View. The TargetNode can be of any NodeClass.
+     * AddNodes always organizes below an Object parent; AddReferences
+     * previously accepted an Organizes reference from a Variable, Method or
+     * DataType source with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId object1 = addObjInstance(objectsNodeId, "orgObj1");
+    UA_NodeId object2 = addObjInstance(objectsNodeId, "orgObj2");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "orgVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    UA_StatusCode st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "orgVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_MethodAttributes mAttr = UA_MethodAttributes_default;
+    mAttr.displayName = UA_LOCALIZEDTEXT("en-US", "orgMethod");
+    mAttr.executable = true;
+    mAttr.userExecutable = true;
+    UA_NodeId methodId;
+    UA_NodeId_init(&methodId);
+    st = UA_Server_addMethodNode(
+        server, UA_NODEID_NULL, object1,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+        UA_QUALIFIEDNAME(1, "orgMethod"), mAttr, NULL, 0, NULL, 0, NULL,
+        NULL, &methodId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_ViewAttributes viewAttr = UA_ViewAttributes_default;
+    viewAttr.displayName = UA_LOCALIZEDTEXT("en-US", "orgView");
+    UA_NodeId viewId;
+    UA_NodeId_init(&viewId);
+    st = UA_Server_addViewNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "orgView"), viewAttr, NULL, &viewId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId organizes = UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES);
+    UA_NodeId int32 = UA_NODEID_NUMERIC(0, UA_NS0ID_INT32);
+    UA_NodeId baseObjectType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+    target.nodeId = object2;
+
+    /* Variable source. */
+    st = UA_Server_addReference(server, varId, organizes, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Method source. */
+    st = UA_Server_addReference(server, methodId, organizes, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* DataType source. */
+    st = UA_Server_addReference(server, int32, organizes, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction whose forward reference runs Variable -> Object. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = varId;
+    st = UA_Server_addReference(server, object2, organizes, invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Controls: Object, ObjectType and View sources are accepted. */
+    st = UA_Server_addReference(server, object1, organizes, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(server, baseObjectType, organizes, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(server, viewId, organizes, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward reference Object -> Object via isForward=false. */
+    UA_NodeId invObj = addObjInstance(objectsNodeId, "orgInvObj");
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = invObj;
+    st = UA_Server_addReference(server, object2, organizes, invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&varId);
+    UA_NodeId_clear(&methodId);
+    UA_NodeId_clear(&viewId);
+    UA_NodeId_clear(&invObj);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3175,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidOrganizesSource);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);
