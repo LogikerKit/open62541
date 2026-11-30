@@ -1838,6 +1838,140 @@ START_TEST(AddReference_InvalidTargetNodeClass) {
     UA_AddReferencesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddReferences_rejectsInvalidHasModellingRule) {
+    /* Part 3 (7.12): The SourceNode of a HasModellingRule reference shall be an
+     * Object, Variable or Method. The TargetNode shall be an Object of the
+     * ObjectType ModellingRuleType or one of its subtypes. AddReferences
+     * previously accepted arbitrary NodeClass pairs with Good. */
+    UA_NodeId objectsNodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    UA_NodeId baseObjectType = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+    UA_NodeId mandatory =
+        UA_NODEID_NUMERIC(0, UA_NS0ID_MODELLINGRULE_MANDATORY);
+    UA_NodeId int32 = UA_NODEID_NUMERIC(0, UA_NS0ID_INT32);
+
+    UA_NodeId objId = addObjInstance(objectsNodeId, "mrObj");
+
+    UA_VariableAttributes vAttr = UA_VariableAttributes_default;
+    vAttr.displayName = UA_LOCALIZEDTEXT("en-US", "mrVar");
+    vAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    vAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 val = 1;
+    UA_Variant_setScalar(&vAttr.value, &val, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId varId;
+    UA_NodeId_init(&varId);
+    UA_StatusCode st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "mrVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        vAttr, NULL, &varId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId plainObj2 = addObjInstance(objectsNodeId, "mrPlainObj");
+
+    /* A Method below a fresh ObjectType as a valid source. */
+    UA_ObjectTypeAttributes otAttr = UA_ObjectTypeAttributes_default;
+    otAttr.displayName = UA_LOCALIZEDTEXT("en-US", "mrType");
+    UA_NodeId mrType;
+    UA_NodeId_init(&mrType);
+    st = UA_Server_addObjectTypeNode(
+        server, UA_NODEID_NUMERIC(1, 87001), baseObjectType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "mrType"), otAttr, NULL, &mrType);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_MethodAttributes mAttr = UA_MethodAttributes_default;
+    mAttr.displayName = UA_LOCALIZEDTEXT("en-US", "mrMethod");
+    mAttr.executable = true;
+    mAttr.userExecutable = true;
+    UA_NodeId methodId;
+    UA_NodeId_init(&methodId);
+    st = UA_Server_addMethodNode(
+        server, UA_NODEID_NUMERIC(1, 87002), mrType,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASCOMPONENT),
+        UA_QUALIFIEDNAME(1, "mrMethod"), mAttr, NULL, 0, NULL, 0, NULL,
+        NULL, &methodId);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId hasModellingRule =
+        UA_NODEID_NUMERIC(0, UA_NS0ID_HASMODELLINGRULE);
+
+    UA_ExpandedNodeId target;
+    UA_ExpandedNodeId_init(&target);
+    target.nodeId = mandatory;
+
+    /* DataType source. */
+    st = UA_Server_addReference(server, int32, hasModellingRule, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a plain Object, not a ModellingRuleType Object. */
+    target.nodeId = plainObj2;
+    st = UA_Server_addReference(server, varId, hasModellingRule, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a Variable, not an Object. */
+    target.nodeId = varId;
+    st = UA_Server_addReference(server, objId, hasModellingRule, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Target is a DataType, not an Object. */
+    target.nodeId = int32;
+    st = UA_Server_addReference(server, objId, hasModellingRule, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Inverse direction whose forward reference runs Variable -> plain Object. */
+    UA_ExpandedNodeId invTarget;
+    UA_ExpandedNodeId_init(&invTarget);
+    invTarget.nodeId = varId;
+    st = UA_Server_addReference(server, plainObj2, hasModellingRule,
+                                invTarget, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_BADREFERENCENOTALLOWED);
+
+    /* Controls: Object, Variable and Method sources to Mandatory (i=78,
+     * typed ModellingRuleType i=77). */
+    target.nodeId = mandatory;
+    st = UA_Server_addReference(server, objId, hasModellingRule, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(server, varId, hasModellingRule, target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    st = UA_Server_addReference(server, methodId, hasModellingRule,
+                                target, true);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    /* Inverse control: forward Variable -> Mandatory via isForward=false on a
+     * fresh variable. */
+    UA_VariableAttributes invAttr = UA_VariableAttributes_default;
+    invAttr.displayName = UA_LOCALIZEDTEXT("en-US", "mrInvVar");
+    invAttr.dataType = UA_TYPES[UA_TYPES_INT32].typeId;
+    invAttr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 invVal = 2;
+    UA_Variant_setScalar(&invAttr.value, &invVal, &UA_TYPES[UA_TYPES_INT32]);
+    UA_NodeId invVar;
+    UA_NodeId_init(&invVar);
+    st = UA_Server_addVariableNode(
+        server, UA_NODEID_NULL, objectsNodeId,
+        UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES),
+        UA_QUALIFIEDNAME(1, "mrInvVar"),
+        UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE),
+        invAttr, NULL, &invVar);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+    UA_ExpandedNodeId invTarget2;
+    UA_ExpandedNodeId_init(&invTarget2);
+    invTarget2.nodeId = invVar;
+    st = UA_Server_addReference(server, mandatory, hasModellingRule,
+                                invTarget2, false);
+    ck_assert_uint_eq(st, UA_STATUSCODE_GOOD);
+
+    UA_NodeId_clear(&objId);
+    UA_NodeId_clear(&varId);
+    UA_NodeId_clear(&plainObj2);
+    UA_NodeId_clear(&mrType);
+    UA_NodeId_clear(&methodId);
+    UA_NodeId_clear(&invVar);
+} END_TEST
+
 START_TEST(AddReference_NonRefTypeAsRefType_rejected) {
     /* src/server/ua_services_nodemanagement.c:2284-2291:
      *   if(refType->head.nodeClass != UA_NODECLASS_REFERENCETYPE) {
@@ -3075,6 +3209,7 @@ int main(void) {
     tcase_add_test(tc_addreferences, AddReference_InvalidRefType);
     tcase_add_test(tc_addreferences, AddReference_InvalidTargetNodeClass);
     tcase_add_test(tc_addreferences, AddReference_NonRefTypeAsRefType_rejected);
+    tcase_add_test(tc_addreferences, Service_AddReferences_rejectsInvalidHasModellingRule);
     tcase_add_test(tc_addreferences, AddReference_SourceNodeUnknown_rejected);
     tcase_add_test(tc_addreferences, AddReference_TargetNodeUnknown_rejected);
     tcase_add_loop_test(tc_addreferences, AddReference_SourceEqualsTarget_rejected, 0, 2);

@@ -2790,13 +2790,57 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session, void *conte
 
     const UA_Node *sourceNode =
         UA_NODESTORE_GET_SELECTIVE(server, &item->sourceNodeId,
-                                   UA_NODEATTRIBUTESMASK_BROWSENAME,
+                                   UA_NODEATTRIBUTESMASK_BROWSENAME |
+                                   UA_NODEATTRIBUTESMASK_NODECLASS,
                                    UA_REFERENCETYPESET_NONE, UA_BROWSEDIRECTION_INVALID);
     if(!sourceNode) {
         if(targetNode)
             UA_NODESTORE_RELEASE(server, targetNode);
         *retval = UA_STATUSCODE_BADSOURCENODEIDINVALID;
         return;
+    }
+
+    /* Part 3 (7.12): The SourceNode of a HasModellingRule reference shall be an
+     * Object, Variable or Method. The TargetNode shall be an Object of the
+     * ObjectType ModellingRuleType or one of its subtypes. AddReferences
+     * previously accepted arbitrary NodeClass pairs. The "at most one
+     * HasModellingRule per Node" rule is not enforced here. With isForward ==
+     * false the forward reference runs from the target to the source, so the
+     * roles are swapped. Remote targets have no local NodeClass and are not
+     * checked. */
+    if(refTypeIndex == UA_REFERENCETYPEINDEX_HASMODELLINGRULE && targetNode) {
+        const UA_NodeHead *ruleSource =
+            item->isForward ? &sourceNode->head : &targetNode->head;
+        const UA_NodeHead *ruleTarget =
+            item->isForward ? &targetNode->head : &sourceNode->head;
+        UA_Boolean sourceOk =
+            (ruleSource->nodeClass == UA_NODECLASS_OBJECT ||
+             ruleSource->nodeClass == UA_NODECLASS_VARIABLE ||
+             ruleSource->nodeClass == UA_NODECLASS_METHOD);
+        UA_Boolean targetOk = false;
+        if(ruleTarget->nodeClass == UA_NODECLASS_OBJECT) {
+            const UA_NodeId modellingRuleType =
+                UA_NODEID_NUMERIC(0, UA_NS0ID_MODELLINGRULETYPE);
+            UA_ReferenceTypeSet subtypeRefs =
+                UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASSUBTYPE);
+            const UA_Node *targetType =
+                getNodeType(server, ruleTarget, UA_NODEATTRIBUTESMASK_NODEID,
+                            UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION),
+                            UA_BROWSEDIRECTION_FORWARD);
+            if(targetType) {
+                targetOk = isNodeInTree(server, &targetType->head.nodeId,
+                                        &modellingRuleType, &subtypeRefs);
+                UA_NODESTORE_RELEASE(server, targetType);
+            }
+        }
+        if(!sourceOk || !targetOk) {
+            UA_LOG_INFO_SESSION(server->config.logging, session,
+                                "Cannot add reference - HasModellingRule "
+                                "requires an Object/Variable/Method source and a "
+                                "ModellingRuleType Object target");
+            *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            goto cleanup;
+        }
     }
 
     /* Add the first direction. Use hash 0 for non-local targets where
