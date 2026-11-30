@@ -2001,15 +2001,33 @@ addNode_finish(UA_Server *server, UA_Session *session, const UA_NodeId *nodeId) 
 static void
 Operation_addNode_inner(UA_Server *server, UA_Session *session, void *nodeContext,
                         const UA_AddNodesItem *item, UA_AddNodesResult *result) {
-    /* parentNodeId is an ExpandedNodeId, but cross-server parents are not
-     * supported. Only the embedded NodeId is used below, so a non-local parent
-     * (non-zero ServerIndex or a NamespaceUri) would otherwise resolve to the
-     * local node with the same NodeId. Reject it instead of silently attaching
-     * the new node to a different parent. */
+    /* parentNodeId, requestedNewNodeId and typeDefinition are ExpandedNodeIds,
+     * but cross-server references are not supported. Only the embedded NodeId
+     * is used below, so a non-local value (non-zero ServerIndex or a
+     * NamespaceUri) would otherwise resolve to the local node with the same
+     * NodeId. Reject it instead of silently using a different local node. */
     if(item->parentNodeId.serverIndex != 0 ||
        item->parentNodeId.namespaceUri.length > 0) {
         UA_LOG_INFO_SESSION(server->config.logging, session,
                             "AddNode (%N): Remote parent nodes are not supported",
+                            item->requestedNewNodeId.nodeId);
+        result->statusCode = UA_STATUSCODE_BADNOTIMPLEMENTED;
+        return;
+    }
+
+    if(item->requestedNewNodeId.serverIndex != 0 ||
+       item->requestedNewNodeId.namespaceUri.length > 0) {
+        UA_LOG_INFO_SESSION(server->config.logging, session,
+                            "AddNode (%N): Remote requested NodeIds are not supported",
+                            item->requestedNewNodeId.nodeId);
+        result->statusCode = UA_STATUSCODE_BADNOTIMPLEMENTED;
+        return;
+    }
+
+    if(item->typeDefinition.serverIndex != 0 ||
+       item->typeDefinition.namespaceUri.length > 0) {
+        UA_LOG_INFO_SESSION(server->config.logging, session,
+                            "AddNode (%N): Remote type definitions are not supported",
                             item->requestedNewNodeId.nodeId);
         result->statusCode = UA_STATUSCODE_BADNOTIMPLEMENTED;
         return;

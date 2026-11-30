@@ -2871,6 +2871,116 @@ START_TEST(Service_AddNodes_rejectsRemoteParent) {
     UA_AddNodesResponse_clear(&response);
 } END_TEST
 
+START_TEST(Service_AddNodes_rejectsRemoteRequestedNodeIdAndType) {
+    /* requestedNewNodeId and typeDefinition are ExpandedNodeIds as well.
+     * Only the embedded NodeId is used, so a remote value would otherwise
+     * resolve to the local node with the same NodeId: the new node would be
+     * created locally under the "remote" requested NodeId, and a "remote"
+     * type definition would be attached from the local namespace. */
+    UA_ObjectAttributes attr = UA_ObjectAttributes_default;
+    attr.displayName = UA_LOCALIZEDTEXT("en-US", "remote expanded control");
+
+    const char *names[] = {"remote.req.server", "remote.req.uri",
+                           "remote.type.server", "remote.type.uri"};
+    for(size_t i = 0; i < 4; i++) {
+        UA_AddNodesItem item;
+        UA_AddNodesItem_init(&item);
+        item.parentNodeId.nodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+        item.referenceTypeId = UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES);
+        item.requestedNewNodeId.nodeId = UA_NODEID_STRING(1, (char*)names[i]);
+        item.browseName = UA_QUALIFIEDNAME(1, (char*)names[i]);
+        item.nodeClass = UA_NODECLASS_OBJECT;
+        item.typeDefinition.nodeId =
+            UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+        item.nodeAttributes.encoding = UA_EXTENSIONOBJECT_DECODED_NODELETE;
+        item.nodeAttributes.content.decoded.type = &UA_TYPES[UA_TYPES_OBJECTATTRIBUTES];
+        item.nodeAttributes.content.decoded.data = &attr;
+
+        if(i < 2) {
+            /* Remote requestedNewNodeId, local type definition */
+            if(i == 0)
+                item.requestedNewNodeId.serverIndex = 1;
+            else
+                item.requestedNewNodeId.namespaceUri = UA_STRING("urn:other:server");
+        } else {
+            /* Local requestedNewNodeId, remote type definition */
+            if(i == 2)
+                item.typeDefinition.serverIndex = 1;
+            else
+                item.typeDefinition.namespaceUri = UA_STRING("urn:other:server");
+        }
+
+        UA_AddNodesRequest request;
+        UA_AddNodesRequest_init(&request);
+        request.nodesToAdd = &item;
+        request.nodesToAddSize = 1;
+
+        UA_AddNodesResponse response;
+        UA_AddNodesResponse_init(&response);
+        lockServer(server);
+        UA_Boolean ok = Service_AddNodes(server, &server->adminSession,
+                                         &request, &response);
+        unlockServer(server);
+        ck_assert(ok);
+        ck_assert_uint_eq(response.responseHeader.serviceResult,
+                          UA_STATUSCODE_GOOD);
+        ck_assert_uint_eq(response.resultsSize, 1);
+        ck_assert_uint_eq(response.results[0].statusCode,
+                          UA_STATUSCODE_BADNOTIMPLEMENTED);
+
+        if(i < 2) {
+            /* The requested NodeId must not exist locally. */
+            UA_NodeClass nc;
+            ck_assert_uint_eq(UA_Server_readNodeClass(server,
+                                  UA_NODEID_STRING(1, (char*)names[i]), &nc),
+                              UA_STATUSCODE_BADNODEIDUNKNOWN);
+        } else {
+            /* A node with the local requested NodeId must not be created
+             * using a "remote" type definition. */
+            UA_NodeClass nc;
+            ck_assert_uint_eq(UA_Server_readNodeClass(server,
+                                  UA_NODEID_STRING(1, (char*)names[i]), &nc),
+                              UA_STATUSCODE_BADNODEIDUNKNOWN);
+        }
+        UA_AddNodesResponse_clear(&response);
+    }
+
+    /* Control: local requestedNewNodeId and local type definition succeed. */
+    UA_AddNodesItem item;
+    UA_AddNodesItem_init(&item);
+    item.parentNodeId.nodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_OBJECTSFOLDER);
+    item.referenceTypeId = UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES);
+    item.requestedNewNodeId.nodeId = UA_NODEID_STRING(1, "remote.expanded.control");
+    item.browseName = UA_QUALIFIEDNAME(1, "remote.expanded.control");
+    item.nodeClass = UA_NODECLASS_OBJECT;
+    item.typeDefinition.nodeId = UA_NODEID_NUMERIC(0, UA_NS0ID_BASEOBJECTTYPE);
+    item.nodeAttributes.encoding = UA_EXTENSIONOBJECT_DECODED_NODELETE;
+    item.nodeAttributes.content.decoded.type = &UA_TYPES[UA_TYPES_OBJECTATTRIBUTES];
+    item.nodeAttributes.content.decoded.data = &attr;
+
+    UA_AddNodesRequest request;
+    UA_AddNodesRequest_init(&request);
+    request.nodesToAdd = &item;
+    request.nodesToAddSize = 1;
+    UA_AddNodesResponse response;
+    UA_AddNodesResponse_init(&response);
+    lockServer(server);
+    UA_Boolean ok = Service_AddNodes(server, &server->adminSession,
+                                     &request, &response);
+    unlockServer(server);
+    ck_assert(ok);
+    ck_assert_uint_eq(response.responseHeader.serviceResult,
+                      UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(response.resultsSize, 1);
+    ck_assert_uint_eq(response.results[0].statusCode, UA_STATUSCODE_GOOD);
+
+    UA_NodeClass nc;
+    ck_assert_uint_eq(UA_Server_readNodeClass(server,
+                          UA_NODEID_STRING(1, "remote.expanded.control"), &nc),
+                      UA_STATUSCODE_GOOD);
+    UA_AddNodesResponse_clear(&response);
+} END_TEST
+
 START_TEST(Service_DeleteNodes_maxNodesPerNodeManagement_exceeded) {
     /* src/server/ua_services_nodemanagement.c:2211-2214: the same
      * guard for DeleteNodesRequest. */
@@ -3148,6 +3258,7 @@ int main(void) {
     tcase_add_test(tc_addnodes, Service_AddNodes_maxNodesPerNodeManagement_exceeded);
     tcase_add_test(tc_addnodes, Service_AddNodes_maxNodesPerNodeManagement_atLimit);
     tcase_add_test(tc_addnodes, Service_AddNodes_rejectsRemoteParent);
+    tcase_add_test(tc_addnodes, Service_AddNodes_rejectsRemoteRequestedNodeIdAndType);
     suite_add_tcase(s, tc_addnodes);
 
     TCase *tc_deletenodes = tcase_create("deletenodes");
