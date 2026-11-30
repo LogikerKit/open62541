@@ -1176,6 +1176,89 @@ START_TEST(Server_HistorizingUnspecifiedTimeIsZero)
 }
 END_TEST
 
+static int historyReadTtrCalls;
+
+static void
+historyReadTtrBackend(UA_Server *s, void *hdbContext, const UA_NodeId *sessionId,
+                      void *sessionContext, const UA_RequestHeader *requestHeader,
+                      const UA_ReadRawModifiedDetails *details,
+                      UA_TimestampsToReturn timestampsToReturn,
+                      UA_Boolean releaseContinuationPoints,
+                      size_t nodesToReadSize,
+                      const UA_HistoryReadValueId *nodesToRead,
+                      UA_HistoryReadResponse *response,
+                      UA_HistoryData * const * const historyData) {
+    (void)s; (void)hdbContext; (void)sessionId; (void)sessionContext;
+    (void)requestHeader; (void)details; (void)timestampsToReturn;
+    (void)releaseContinuationPoints; (void)nodesToReadSize;
+    (void)nodesToRead; (void)historyData;
+    historyReadTtrCalls++;
+    for(size_t i = 0; i < response->resultsSize; i++)
+        response->results[i].statusCode = UA_STATUSCODE_GOOD;
+}
+
+/* Part 4: HistoryRead.timestampsToReturn is an enumeration. Values outside
+ * Source..Neither shall be rejected with Bad_TimestampsToReturnInvalid before
+ * the history backend is called. Service_Read already performs this check. */
+START_TEST(Server_HistorizingReadInvalidTimestampsToReturn)
+{
+    UA_ReadRawModifiedDetails details;
+    UA_ReadRawModifiedDetails_init(&details);
+
+    UA_HistoryReadValueId valueId;
+    UA_HistoryReadValueId_init(&valueId);
+    valueId.nodeId = outNodeId;
+
+    UA_HistoryReadRequest request;
+    UA_HistoryReadRequest_init(&request);
+    request.historyReadDetails.encoding = UA_EXTENSIONOBJECT_DECODED;
+    request.historyReadDetails.content.decoded.type =
+        &UA_TYPES[UA_TYPES_READRAWMODIFIEDDETAILS];
+    request.historyReadDetails.content.decoded.data = &details;
+    request.timestampsToReturn = UA_TIMESTAMPSTORETURN_INVALID;
+    request.nodesToReadSize = 1;
+    request.nodesToRead = &valueId;
+
+    UA_HistoryReadResponse response;
+    UA_HistoryReadResponse_init(&response);
+
+    lockServer(server);
+    UA_ServerConfig *config = UA_Server_getConfig(server);
+    void (*readRaw)(UA_Server*, void*, const UA_NodeId*, void*,
+                    const UA_RequestHeader*, const UA_ReadRawModifiedDetails*,
+                    UA_TimestampsToReturn, UA_Boolean, size_t,
+                    const UA_HistoryReadValueId*, UA_HistoryReadResponse*,
+                    UA_HistoryData * const * const) =
+        config->historyDatabase.readRaw;
+    config->historyDatabase.readRaw = historyReadTtrBackend;
+    historyReadTtrCalls = 0;
+    Service_HistoryRead(server, &server->adminSession, &request, &response);
+    config->historyDatabase.readRaw = readRaw;
+    unlockServer(server);
+
+    /* The backend must not run for an invalid enumeration value. */
+    ck_assert_uint_eq(historyReadTtrCalls, 0);
+    ck_assert_uint_eq(response.responseHeader.serviceResult,
+                      UA_STATUSCODE_BADTIMESTAMPSTORETURNINVALID);
+    ck_assert_uint_eq(response.resultsSize, 0);
+    UA_HistoryReadResponse_clear(&response);
+
+    /* Control: a valid value is accepted and reaches the backend. */
+    request.timestampsToReturn = UA_TIMESTAMPSTORETURN_BOTH;
+    UA_HistoryReadResponse_init(&response);
+    lockServer(server);
+    config->historyDatabase.readRaw = historyReadTtrBackend;
+    historyReadTtrCalls = 0;
+    Service_HistoryRead(server, &server->adminSession, &request, &response);
+    config->historyDatabase.readRaw = readRaw;
+    unlockServer(server);
+    ck_assert_uint_eq(historyReadTtrCalls, 1);
+    ck_assert_uint_eq(response.responseHeader.serviceResult,
+                      UA_STATUSCODE_GOOD);
+    UA_HistoryReadResponse_clear(&response);
+}
+END_TEST
+
 START_TEST(Server_HistorizingRandomIndexBackend)
 {
     UA_HistoryDataBackend backend = UA_HistoryDataBackend_randomindextest(testData);
@@ -1525,6 +1608,7 @@ testSuite_Client(void) {
     tcase_add_test(tc_server, Server_HistorizingStrategyValueSet);
     tcase_add_test(tc_server, Server_HistorizingBackendMemory);
     tcase_add_test(tc_server, Server_HistorizingUnspecifiedTimeIsZero);
+    tcase_add_test(tc_server, Server_HistorizingReadInvalidTimestampsToReturn);
     tcase_add_test(tc_server, Server_HistorizingRandomIndexBackend);
     tcase_add_test(tc_server, Server_HistorizingUpdateDelete);
     tcase_add_test(tc_server, Server_HistorizingUpdateInsert);

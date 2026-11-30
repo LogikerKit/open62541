@@ -2673,6 +2673,16 @@ Service_HistoryRead(UA_Server *server, UA_Session *session,
         return true;
     }
 
+    /* timestampsToReturn is an enumeration. Reject values outside the defined
+     * range before they reach the history backend. Service_Read performs the
+     * same check. */
+    if(request->timestampsToReturn < UA_TIMESTAMPSTORETURN_SOURCE ||
+       request->timestampsToReturn > UA_TIMESTAMPSTORETURN_NEITHER) {
+        response->responseHeader.serviceResult =
+            UA_STATUSCODE_BADTIMESTAMPSTORETURNINVALID;
+        return true;
+    }
+
     if(request->historyReadDetails.encoding != UA_EXTENSIONOBJECT_DECODED) {
         response->responseHeader.serviceResult = UA_STATUSCODE_BADNOTSUPPORTED;
         return true;
