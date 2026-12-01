@@ -1993,6 +1993,42 @@ addNode_finish(UA_Server *server, UA_Session *session, const UA_NodeId *nodeId) 
 static void
 Operation_addNode_inner(UA_Server *server, UA_Session *session, void *nodeContext,
                         const UA_AddNodesItem *item, UA_AddNodesResult *result) {
+    /* A NamespaceUri does not identify a remote server. The service requires
+     * indices for local parents and type definitions, but not for the
+     * requested new NodeId (Part 4, AddNodes and ExpandedNodeId). */
+    if(item->requestedNewNodeId.serverIndex != 0) {
+        result->statusCode = UA_STATUSCODE_BADNODEIDREJECTED;
+        return;
+    }
+    if(item->parentNodeId.serverIndex != 0 ||
+       item->typeDefinition.serverIndex != 0) {
+        result->statusCode = UA_STATUSCODE_BADNOTIMPLEMENTED;
+        return;
+    }
+    if(item->parentNodeId.namespaceUri.length > 0) {
+        result->statusCode = UA_STATUSCODE_BADPARENTNODEIDINVALID;
+        return;
+    }
+    if(item->typeDefinition.namespaceUri.length > 0) {
+        result->statusCode = UA_STATUSCODE_BADTYPEDEFINITIONINVALID;
+        return;
+    }
+
+    UA_AddNodesItem normalized;
+    if(item->requestedNewNodeId.namespaceUri.length > 0) {
+        size_t index;
+        if(getNamespaceByName(server, item->requestedNewNodeId.namespaceUri,
+                              &index) != UA_STATUSCODE_GOOD ||
+           index > UA_UINT16_MAX) {
+            result->statusCode = UA_STATUSCODE_BADNODEIDREJECTED;
+            return;
+        }
+        normalized = *item;
+        normalized.requestedNewNodeId.nodeId.namespaceIndex = (UA_UInt16)index;
+        normalized.requestedNewNodeId.namespaceUri = UA_STRING_NULL;
+        item = &normalized;
+    }
+
     result->statusCode =
         Operation_addNode_begin(server, session, nodeContext,
                                 item, &item->parentNodeId.nodeId,
