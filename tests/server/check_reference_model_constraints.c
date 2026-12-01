@@ -240,6 +240,118 @@ START_TEST(AddInEndpoints) {
 } END_TEST
 
 #ifdef UA_ENABLE_SUBSCRIPTIONS_EVENTS
+static UA_Boolean
+hasEventReference(UA_NodeId source, UA_NodeId refType, UA_NodeId target,
+                  UA_BrowseDirection direction) {
+    UA_BrowseDescription browse;
+    UA_BrowseDescription_init(&browse);
+    browse.nodeId = source;
+    browse.referenceTypeId = refType;
+    browse.browseDirection = direction;
+    UA_BrowseResult result = UA_Server_browse(server, 0, &browse);
+    ck_assert_uint_eq(result.statusCode, UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(result.continuationPoint.length, 0);
+    UA_ExpandedNodeId wanted = expanded(target);
+    size_t matches = 0;
+    for(size_t i = 0; i < result.referencesSize; ++i) {
+        if(UA_ExpandedNodeId_equal(&result.references[i].nodeId, &wanted))
+            ++matches;
+    }
+    UA_BrowseResult_clear(&result);
+    ck_assert_uint_le(matches, 1);
+    return matches != 0;
+}
+
+static void
+checkEventReference(UA_NodeId source, UA_NodeId refType, UA_NodeId target,
+                    UA_Boolean forward, UA_Boolean allowed) {
+    ck_assert(!hasEventReference(source, refType, target, UA_BROWSEDIRECTION_FORWARD));
+    ck_assert(!hasEventReference(target, refType, source, UA_BROWSEDIRECTION_INVERSE));
+    UA_StatusCode status = forward ? linkNodes(source, refType, target, true) :
+                                    linkNodes(target, refType, source, false);
+    ck_assert_uint_eq(status, allowed ? UA_STATUSCODE_GOOD :
+                      UA_STATUSCODE_BADREFERENCENOTALLOWED);
+    ck_assert(hasEventReference(source, refType, target, UA_BROWSEDIRECTION_FORWARD) == allowed);
+    ck_assert(hasEventReference(target, refType, source, UA_BROWSEDIRECTION_INVERSE) == allowed);
+    if(allowed)
+        ck_assert_uint_eq(UA_Server_deleteReference(server, source, refType, true,
+                                                    expanded(target), true),
+                          UA_STATUSCODE_GOOD);
+}
+
+static UA_NodeId
+addFixtureMethod(UA_UInt32 id, UA_NodeId parent) {
+    UA_NodeId method = UA_NODEID_NUMERIC(1, id);
+    ck_assert_uint_eq(UA_Server_addMethodNode(
+        server, method, parent, UA_NS0ID(HASCOMPONENT), UA_QUALIFIEDNAME(1, "Method"),
+        UA_MethodAttributes_default, NULL, 0, NULL, 0, NULL, NULL, NULL),
+        UA_STATUSCODE_GOOD);
+    return method;
+}
+
+START_TEST(EventReferenceEndpoints) {
+    UA_Boolean always = (_i & 2) != 0;
+    UA_Boolean forward = (_i & 1) == 0;
+    UA_NodeId refType = always ? UA_NS0ID(ALWAYSGENERATESEVENT) : UA_NS0ID(GENERATESEVENT);
+    UA_NodeId baseEvent = UA_NS0ID(BASEEVENTTYPE);
+    UA_NodeId owner = addObjectType(60001, UA_NS0ID(BASEOBJECTTYPE), false);
+    UA_NodeId event = addObjectType(60002, baseEvent, false);
+    UA_NodeId ordinary = addObject(60003, UA_NS0ID(OBJECTSFOLDER), UA_NS0ID(ORGANIZES), owner);
+    UA_NodeId method = addFixtureMethod(60004, owner);
+    UA_NodeId variableType = UA_NODEID_NUMERIC(1, 60005);
+    UA_VariableTypeAttributes attr = UA_VariableTypeAttributes_default;
+    attr.dataType = UA_NS0ID(INT32);
+    attr.valueRank = UA_VALUERANK_SCALAR;
+    UA_Int32 value = 0;
+    UA_Variant_setScalar(&attr.value, &value, &UA_TYPES[UA_TYPES_INT32]);
+    ck_assert_uint_eq(UA_Server_addVariableTypeNode(
+        server, variableType, UA_NS0ID(BASEDATAVARIABLETYPE), UA_NS0ID(HASSUBTYPE),
+        UA_QUALIFIEDNAME(1, "VariableType"), UA_NODEID_NULL, attr, NULL, NULL),
+        UA_STATUSCODE_GOOD);
+
+    checkEventReference(owner, refType, baseEvent, forward, !always);
+    checkEventReference(variableType, refType, baseEvent, forward, !always);
+    checkEventReference(ordinary, refType, baseEvent, forward, false);
+
+    /* Native model authoring remains unchecked, but a non-rule Object
+     * does not qualify the Method as an InstanceDeclaration. */
+    UA_NodeId hasRule = UA_NS0ID(HASMODELLINGRULE);
+    ck_assert_uint_eq(UA_Server_addReference(server, method, hasRule, expanded(ordinary), true),
+                      UA_STATUSCODE_GOOD);
+    checkEventReference(method, refType, baseEvent, forward, false);
+    ck_assert_uint_eq(UA_Server_deleteReference(server, method, hasRule, true,
+                                               expanded(ordinary), true), UA_STATUSCODE_GOOD);
+    ck_assert_uint_eq(linkNodes(method, hasRule, UA_NS0ID(MODELLINGRULE_OPTIONAL), true),
+                      UA_STATUSCODE_GOOD);
+    checkEventReference(method, refType, baseEvent, forward, true);
+    checkEventReference(method, refType, event, forward, true);
+    checkEventReference(method, refType, owner, forward, false);
+    checkEventReference(method, refType, ordinary, forward, false);
+} END_TEST
+
+START_TEST(EventMethodOwnership) {
+    UA_Boolean forward = (_i & 1) == 0;
+    UA_NodeId refType = (_i & 2) ? UA_NS0ID(ALWAYSGENERATESEVENT) : UA_NS0ID(GENERATESEVENT);
+    UA_NodeId owner = addObjectType(60001, UA_NS0ID(BASEOBJECTTYPE), false);
+    UA_NodeId component = addObject(60002, owner, UA_NS0ID(HASCOMPONENT), UA_NS0ID(BASEOBJECTTYPE));
+    UA_NodeId method = addFixtureMethod(60003, component);
+    UA_NodeId baseEvent = UA_NS0ID(BASEEVENTTYPE);
+    UA_NodeId hasRule = UA_NS0ID(HASMODELLINGRULE);
+    UA_NodeId mandatory = UA_NS0ID(MODELLINGRULE_MANDATORY);
+    checkEventReference(method, refType, baseEvent, forward, false);
+    ck_assert_uint_eq(linkNodes(method, hasRule, mandatory, true), UA_STATUSCODE_GOOD);
+    checkEventReference(method, refType, baseEvent, forward, false);
+    ck_assert_uint_eq(linkNodes(component, hasRule, mandatory, true), UA_STATUSCODE_GOOD);
+    checkEventReference(method, refType, baseEvent, forward, true);
+
+    /* Two paths to the same owner are not two owners. */
+    ck_assert_uint_eq(linkNodes(owner, UA_NS0ID(HASCOMPONENT), method, true), UA_STATUSCODE_GOOD);
+    checkEventReference(method, refType, baseEvent, forward, true);
+    UA_NodeId second = addObjectType(60004, owner, false);
+    ck_assert_uint_eq(linkNodes(second, UA_NS0ID(HASCOMPONENT), method, true), UA_STATUSCODE_GOOD);
+    checkEventReference(method, refType, baseEvent, forward, false);
+} END_TEST
+
 static UA_NodeId
 addNotifier(UA_UInt32 id) {
     UA_NodeId node = UA_NODEID_NUMERIC(1, id);
@@ -290,6 +402,8 @@ int main(void) {
     tcase_add_test(tc, AddInEndpoints);
 #ifdef UA_ENABLE_SUBSCRIPTIONS_EVENTS
     tcase_add_test(tc, NotifierTargets);
+    tcase_add_loop_test(tc, EventReferenceEndpoints, 0, 4);
+    tcase_add_loop_test(tc, EventMethodOwnership, 0, 4);
 #endif
     suite_add_tcase(suite, tc);
     SRunner *runner = srunner_create(suite);
