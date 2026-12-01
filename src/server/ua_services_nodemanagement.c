@@ -2696,6 +2696,122 @@ objectHasType(UA_Server *server, const UA_NodeHead *target,
     return valid;
 }
 
+static void *
+findModellingRule(void *context, UA_ReferenceTarget *target) {
+    if(!UA_NodePointer_isLocal(target->targetId))
+        return NULL;
+    UA_Server *server = (UA_Server*)context;
+    const UA_Node *rule = UA_NODESTORE_GETFROMREF_SELECTIVE(
+        server, target->targetId, UA_NODEATTRIBUTESMASK_NODECLASS,
+        UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION),
+        UA_BROWSEDIRECTION_FORWARD);
+    if(!rule)
+        return NULL;
+    const UA_NodeId ruleType = UA_NS0ID(MODELLINGRULETYPE);
+    UA_Boolean valid = rule->head.nodeClass == UA_NODECLASS_OBJECT &&
+        objectHasType(server, &rule->head, &ruleType);
+    UA_NODESTORE_RELEASE(server, rule);
+    return valid ? context : NULL;
+}
+
+static UA_Boolean
+hasModellingRule(UA_Server *server, const UA_NodeHead *node) {
+    for(size_t i = 0; i < node->referencesSize; ++i) {
+        UA_NodeReferenceKind *rk = &node->references[i];
+        if(!rk->isInverse &&
+           rk->referenceTypeIndex == UA_REFERENCETYPEINDEX_HASMODELLINGRULE &&
+           UA_NodeReferenceKind_iterate(rk, findModellingRule, server))
+            return true;
+    }
+    return false;
+}
+
+struct DeclarationParents {
+    RefTree *pending;
+    UA_StatusCode status;
+};
+
+static void *
+enqueueDeclarationParent(void *context, UA_ReferenceTarget *target) {
+    if(!UA_NodePointer_isLocal(target->targetId))
+        return NULL;
+    struct DeclarationParents *parents = (struct DeclarationParents*)context;
+    UA_NodeId id = UA_NodePointer_toNodeId(target->targetId);
+    parents->status = RefTree_addNodeId(parents->pending, &id, NULL);
+    return parents->status == UA_STATUSCODE_GOOD ? NULL : context;
+}
+
+/* A Method InstanceDeclaration has exactly one owning TypeDefinitionNode
+ * (Part 3, 6.2.1 and 6.2.3). Walk only through local instances with a
+ * ModellingRule, and stop each path at its first type. RefTree visits each
+ * NodeId once, including owners reached through more than one path. */
+static UA_StatusCode
+validateMethodDeclaration(UA_Server *server, const UA_NodeId *method) {
+    const UA_NodeId hierarchical = UA_NS0ID(HIERARCHICALREFERENCES);
+    UA_ReferenceTypeSet parents;
+    UA_StatusCode res = referenceTypeIndices(server, &hierarchical, &parents, true);
+    if(res != UA_STATUSCODE_GOOD)
+        return res;
+    UA_ReferenceTypeSet refs = UA_ReferenceTypeSet_union(
+        parents, UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASMODELLINGRULE));
+
+    RefTree pending;
+    res = RefTree_init(&pending);
+    if(res != UA_STATUSCODE_GOOD)
+        return res;
+    struct DeclarationParents queue = {&pending, UA_STATUSCODE_GOOD};
+    res = RefTree_addNodeId(&pending, method, NULL);
+    UA_Boolean ownerFound = false;
+    for(size_t i = 0; res == UA_STATUSCODE_GOOD && i < pending.size; ++i) {
+        const UA_Node *node = UA_NODESTORE_GET_SELECTIVE(
+            server, &pending.targets[i].nodeId, UA_NODEATTRIBUTESMASK_NODECLASS,
+            refs, UA_BROWSEDIRECTION_BOTH);
+        if(!node)
+            continue;
+        UA_NodeClass nc = node->head.nodeClass;
+        if(nc == UA_NODECLASS_OBJECTTYPE || nc == UA_NODECLASS_VARIABLETYPE) {
+            if(ownerFound)
+                res = UA_STATUSCODE_BADREFERENCENOTALLOWED;
+            ownerFound = true;
+        } else if((nc == UA_NODECLASS_OBJECT || nc == UA_NODECLASS_VARIABLE ||
+                   nc == UA_NODECLASS_METHOD) && hasModellingRule(server, &node->head)) {
+            for(size_t j = 0; j < node->head.referencesSize; ++j) {
+                UA_NodeReferenceKind *rk = &node->head.references[j];
+                if(rk->isInverse &&
+                   UA_ReferenceTypeSet_contains(&parents, rk->referenceTypeIndex) &&
+                   UA_NodeReferenceKind_iterate(rk, enqueueDeclarationParent, &queue))
+                    break;
+            }
+            res = queue.status;
+        }
+        UA_NODESTORE_RELEASE(server, node);
+    }
+    RefTree_clear(&pending);
+    return (res == UA_STATUSCODE_GOOD && !ownerFound) ?
+        UA_STATUSCODE_BADREFERENCENOTALLOWED : res;
+}
+
+static UA_StatusCode
+validateEventReference(UA_Server *server, UA_Boolean always,
+                       const UA_NodeHead *source, const UA_NodeHead *target,
+                       UA_NodeClass remoteClass) {
+    UA_NodeClass from = source ? source->nodeClass : remoteClass;
+    UA_NodeClass to = target ? target->nodeClass : remoteClass;
+    if(!matchesNodeClass(to, UA_NODECLASS_OBJECTTYPE) ||
+       (!matchesNodeClass(from, UA_NODECLASS_METHOD) &&
+        (always || (from != UA_NODECLASS_OBJECTTYPE && from != UA_NODECLASS_VARIABLETYPE))))
+        return UA_STATUSCODE_BADREFERENCENOTALLOWED;
+
+    const UA_NodeId baseEvent = UA_NS0ID(BASEEVENTTYPE);
+    if(target &&
+       !isNodeInTree_singleRef(server, &target->nodeId, &baseEvent,
+                              UA_REFERENCETYPEINDEX_HASSUBTYPE))
+        return UA_STATUSCODE_BADREFERENCENOTALLOWED;
+    if(source && from == UA_NODECLASS_METHOD)
+        return validateMethodDeclaration(server, &source->nodeId);
+    return UA_STATUSCODE_GOOD;
+}
+
 static UA_Boolean
 validInterfaceEndpoints(UA_Server *server, const UA_NodeHead *source,
                         const UA_NodeHead *target, UA_NodeClass from, UA_NodeClass to) {
@@ -2849,11 +2965,16 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session,
         UA_NODEATTRIBUTESMASK_NODECLASS;
     UA_ReferenceTypeSet endpointRefs = UA_REFERENCETYPESET_NONE;
     UA_BrowseDirection endpointDirection = UA_BROWSEDIRECTION_INVALID;
+    UA_Boolean eventReference = false;
     if(validateModel) {
         if(item->referenceTypeId.namespaceIndex == 0 &&
            item->referenceTypeId.identifierType == UA_NODEIDTYPE_NUMERIC)
             ns0Id = item->referenceTypeId.identifier.numeric;
-        if(refTypeIndex == UA_REFERENCETYPEINDEX_HASENCODING) {
+        eventReference = refTypeIndex == UA_REFERENCETYPEINDEX_GENERATESEVENT ||
+            ns0Id == UA_NS0ID_ALWAYSGENERATESEVENT;
+        if(eventReference) {
+            endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID;
+        } else if(refTypeIndex == UA_REFERENCETYPEINDEX_HASENCODING) {
             endpointAttributes |= UA_NODEATTRIBUTESMASK_NODEID | UA_NODEATTRIBUTESMASK_ISABSTRACT;
             endpointRefs = UA_ReferenceTypeSet_union(
                 UA_REFTYPESET(UA_REFERENCETYPEINDEX_HASTYPEDEFINITION),
@@ -2943,8 +3064,13 @@ Operation_addReference_inner(UA_Server *server, UA_Session *session,
         const UA_NodeHead *other = targetNode ? &targetNode->head : NULL;
         const UA_NodeHead *from = item->isForward ? &sourceNode->head : other;
         const UA_NodeHead *to = item->isForward ? other : &sourceNode->head;
-        if(!referenceEndpointsAllowed(server, refTypeIndex, ns0Id,
-                                      from, to, item->targetNodeClass)) {
+        if(eventReference) {
+            *retval = validateEventReference(server, ns0Id == UA_NS0ID_ALWAYSGENERATESEVENT,
+                                             from, to, item->targetNodeClass);
+            if(*retval != UA_STATUSCODE_GOOD)
+                goto cleanup;
+        } else if(!referenceEndpointsAllowed(server, refTypeIndex, ns0Id,
+                                             from, to, item->targetNodeClass)) {
             *retval = UA_STATUSCODE_BADREFERENCENOTALLOWED;
             goto cleanup;
         }
